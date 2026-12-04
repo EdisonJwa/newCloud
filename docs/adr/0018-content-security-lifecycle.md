@@ -1,9 +1,10 @@
 # ADR-0018: Content-security verdicts keyed by content hash
 
-- **Status:** Proposed — implementation complete, code review APPROVED (round 3, 2026-12-04),
-  runtime verification PARTIAL, integration acceptance PENDING, production readiness NO-GO.
-  The decision is not accepted until PostgreSQL and a live clamd have run in CI
-  (`docs/verification/test-matrix.md`).
+- **Status:** Proposed — implementation complete; code review APPROVED (round 5, 2026-12-04);
+  runtime verification VERIFIED for the CS-02 paths (CI run 47271946948: PostgreSQL 17 + real
+  clamd, zero mandatory skips); integration acceptance PENDING; production readiness NO-GO.
+  The decision is not accepted as production-ready while the remaining live paths, real clients
+  and the tree-layout binding (SEC-023) are outstanding (`docs/verification/test-matrix.md`).
 - **Date:** 2026-12-04
 - **Supersedes:** the implicit "asynchronous scan with no read gate" design in the M5 note
 - **Related:** ADR-0003 (storage layouts), ADR-0004 (metadata store), ADR-0013 (operation consistency)
