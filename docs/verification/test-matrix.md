@@ -20,6 +20,14 @@ Anything that needs them is marked UNVERIFIED and remains an acceptance blocker.
 | `go vet ./...` | PASS (final) |
 | `gofmt -l cmd internal` | No output (final) |
 
+A Windows CI run failed once in `TestWebDAVFavoriteIsALiveProperty` with `store: not found`. It did
+not reproduce in 20 local runs, 10 race-detector runs, or a CI rerun, but inspection found a real
+race in the in-memory store: `AddUser` wrote outside the transaction lock, so a commit could erase a
+user seeded during the snapshot-to-commit window. `AddUser` now takes that lock, and
+`TestAddUserDuringATransactionIsNotLost` fails with "lost at commit" without it. `EnsureRoot` was
+tried the same way and reverted: callers invoke it from inside transactions, so it deadlocked. That
+remaining seed window is untested rather than fixed; the production backend is PostgreSQL.
+
 ## Second pass — the independent reviewer's REJECT and its remediation
 
 The reviewer read the tree and returned **REJECT** with three P1s and three P2s. Each claim was
