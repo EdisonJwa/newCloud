@@ -304,6 +304,13 @@ func (t *memTx) ApplyIdPRole(ctx context.Context, userID uuid.UUID, role string)
 // AddUser creates an account directly. Used by tests and by the break-glass
 // bootstrap path, which has no IdP claims to work from.
 func (m *Memory) AddUser(u User) User {
+	// Seed writes participate in the transaction lock. A WithTx holds txMu from snapshot to
+	// commit; without this, an AddUser landing in that window is written to the live map and then
+	// erased when the transaction publishes its older snapshot. CI caught the symptom once
+	// (TestWebDAVFavoriteIsALiveProperty, "store: not found" from CreateSession), and the window
+	// is real by inspection even when it is hard to hit.
+	m.txMu.Lock()
+	defer m.txMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
