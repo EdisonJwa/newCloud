@@ -50,6 +50,7 @@ document was written.
 | [Development backlog](roadmap/backlog.md) | Prioritized, dependency-ordered work with acceptance criteria |
 | [Verification record](verification/test-matrix.md) | Commands, results, CI evidence, and what remains UNVERIFIED |
 | [Real-client acceptance](verification/real-clients.md) | Per-client profiles, procedures and what remains UNVERIFIED (CS-14) |
+| [Performance baseline](verification/performance-results.md) | Reproducible numbers recorded before namespace and cryptographic changes |
 | [Team Spaces architecture](architecture/team-spaces.md) | Research and recommended design for CS-06, with rejected alternatives and migration risk |
 | [PQC research](research/pqc/README.md) | Cryptographic inventory (CBOM), threat model, dependency readiness, migration candidates — research only |
 
