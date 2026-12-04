@@ -1,436 +1,268 @@
-// Uploads.
+// Uploads: the protocol switch and the one entry point the views call.
 //
-// Extracted from the Files view unchanged in behaviour, because two surfaces now start an
-// upload: the Files page header and Home's upload action. Duplicating a resumable chunk pump
-// in two places is how one of them quietly loses the resume.
+// ADR-0016 moved resumable uploads to tus and keeps the bespoke `/api/files/uploads` protocol for
+// one release. That means two working paths, and this file is the switch between them:
 //
-// What is worth preserving, restated because it is the whole point of the file:
+//   * `wc.uploadProtocol` in `localStorage` selects "tus" (the default) or "legacy";
+//   * `VITE_UPLOAD_PROTOCOL` sets the default for a build, so a deployment can pin the old path
+//     without every user changing a setting;
+//   * `setUploadProtocol` changes it at runtime, which is what makes a rollback a switch rather
+//     than a redeploy.
 //
-//   * **The server's ranges are authority.** localStorage is a hint that lets the interface
-//     offer a resume; it is never evidence of which bytes landed. Every wave asks the status
-//     endpoint first, and a conflict response (`409`) is not a failure but the answer to
-//     "what do you already have".
-//   * **A failed chunk is retried unchanged.** Guessing an offset after a network error is how
-//     a hole is created; the server's merged set closes it on the next wave.
-//   * **A dead session is not aborted on failure.** Aborting would throw away the staged bytes
-//     and make the record useless — exactly the behaviour that made "resumable" false of the
-//     product. The session expires on its own, and the person can discard it deliberately.
-//   * **The browser's half survives the page.** A reload loses the `File` object, which is why
-//     resuming means "pick the same file again"; the record keeps the session id, size and
-//     mtime so a different file cannot be silently substituted.
+// The two paths differ in what they can promise, and the result shape says which promises were
+// kept rather than pretending they are equal:
+//
+//   | property                    | tus              | legacy            |
+//   |-----------------------------|------------------|-------------------|
+//   | account-scoped resume       | yes              | no (name+size+mtime) |
+//   | changed-file detection      | whole-file digest| name+size+mtime   |
+//   | checksum on every chunk     | yes (server checks) | no             |
+//   | cancel mid-upload           | yes              | between chunks    |
+//   | expiry from the server      | Upload-Expires   | none              |
+//
+// The legacy module is kept verbatim in `upload-legacy.ts` on purpose: it is code on borrowed time,
+// and refactoring a fallback nobody will maintain again is how it grows bugs nobody is looking for.
 
-import { api, APIError, type UploadRange } from "./api";
+import { api, APIError } from "./api";
 import type { FileNode } from "./types";
+import { CHUNK_THRESHOLD, discardLegacy, readLegacyPending, resumeLegacy, uploadLegacy } from "./upload-legacy";
+import { runTusUpload, isUploadError, UploadError, TUS_CHUNK_BYTES } from "./upload-tus";
+import {
+  clearTusPending,
+  findTusPending,
+  readTusPending,
+  removeTusPending,
+  type ScanState,
+} from "./upload-protocol";
 
-/**
- * Files above this size are sent in chunks so a dropped connection can resume. Below it the
- * single-request path is simpler and has no session to leave behind.
- */
-export const CHUNK_THRESHOLD = 8 * 1024 * 1024;
+export { CHUNK_THRESHOLD, isUploadError, UploadError, TUS_CHUNK_BYTES };
+export type { ScanState };
 
-/** How many times one chunk is retried before the whole upload is abandoned. */
-const MAX_CHUNK_ATTEMPTS = 5;
+/** The protocols this client can speak. */
+export type UploadProtocol = "tus" | "legacy";
 
-/**
- * How many chunks one file may have in flight. Three keeps the connection busy on a
- * high-latency link without turning a modest file into a memory spike: each worker holds one
- * chunk-sized Blob slice plus whatever the fetch implementation buffers.
- */
-const MAX_PARALLEL_CHUNKS = 3;
+const PROTOCOL_KEY = "wc.uploadProtocol";
 
-export interface PendingUpload {
-  /** The server's upload session id. */
-  id: string;
+function buildDefault(): UploadProtocol {
+  try {
+    // Vite replaces `import.meta.env` with its static object at build time. The `typeof` guard keeps
+    // this module loadable by the Node test runner, which has no `import.meta.env`.
+    const env =
+      typeof import.meta !== "undefined"
+        ? (import.meta as { env?: Record<string, string | undefined> }).env
+        : undefined;
+    const value = env?.VITE_UPLOAD_PROTOCOL;
+    if (value === "legacy" || value === "tus") return value;
+  } catch {
+    /* no build-time value: the default below applies */
+  }
+  return "tus";
+}
+
+let current: UploadProtocol | null = null;
+
+/** uploadProtocol reports the active protocol: the stored choice, else the build default, else tus. */
+export function uploadProtocol(): UploadProtocol {
+  if (current) return current;
+  try {
+    const stored = typeof localStorage === "undefined" ? null : localStorage.getItem(PROTOCOL_KEY);
+    if (stored === "legacy" || stored === "tus") {
+      current = stored;
+      return stored;
+    }
+  } catch {
+    /* private mode */
+  }
+  current = buildDefault();
+  return current;
+}
+
+/** setUploadProtocol switches the path for this browser. It is the rollback switch, not a migration. */
+export function setUploadProtocol(protocol: UploadProtocol): void {
+  current = protocol;
+  try {
+    localStorage.setItem(PROTOCOL_KEY, protocol);
+  } catch {
+    /* the in-memory value still applies for this tab */
+  }
+}
+
+/** The outcome both protocols report, with the properties each one actually delivered. */
+export interface UploadResult {
+  node: FileNode | null;
   dir: string;
   name: string;
+  sha256: string;
+  /** True when the server reported the same digest on the response that published the file. */
+  verified: boolean;
+  /** The content-security state, as far as the client can see it. */
+  scan: ScanState;
+  resumed: boolean;
+  protocol: UploadProtocol;
+}
+
+/** The stored record either protocol might have, for the resume panel. */
+export interface PendingSummary {
+  protocol: UploadProtocol;
+  key: string;
+  name: string;
+  dir: string;
   size: number;
-  /** The File's lastModified, so a resumed upload cannot be fed a different file of the same name. */
-  lastModified: number;
-  /** Contiguous acknowledged prefix. The server's answer overrides it on resume. */
+  /** Bytes the server is believed to have, for a progress hint. 0 when unknown. */
   offset: number;
-  /**
-   * Acknowledged intervals, including ranges beyond a hole. Optional because records written
-   * by the sequential-only client do not have it; those still resume from `offset`, and the
-   * status endpoint fills the set in before any chunk is sent.
-   */
-  ranges?: UploadRange[];
-  /** The chunk size this session was started with, so a configured limit is not exceeded on resume. */
-  chunk: number;
-  updatedAt: number;
+  /** Absolute expiry, when the server told us one. */
+  expiresAt: number | null;
+  /** Hex digest, empty on the legacy path. */
+  sha256: string;
 }
 
-const PENDING_KEY = "wc.pendingUploads";
-
-/** A week: long enough to come back to, short enough that the list cannot accumulate forever. */
-const PENDING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-
-function isUploadRange(value: unknown): value is UploadRange {
-  if (typeof value !== "object" || value === null) return false;
-  const r = value as Partial<UploadRange>;
-  return (
-    typeof r.start === "number" &&
-    typeof r.end === "number" &&
-    Number.isFinite(r.start) &&
-    Number.isFinite(r.end) &&
-    r.start >= 0 &&
-    r.end > r.start
-  );
+export interface RunOptions {
+  dir: string;
+  file: File;
+  accountId?: string;
+  signal?: AbortSignal;
+  onProgress?: (sent: number, total: number) => void;
+  onHashing?: (hashed: number, total: number) => void;
 }
 
 /**
- * readPending returns the recorded sessions, dropping anything malformed or stale.
+ * resolveAccountId returns the signed-in account's id.
  *
- * Parsed field by field rather than cast: this is localStorage, which any other tab, any
- * browser extension and any earlier version of this code can write to.
+ * A missing id is not a reason to refuse an upload: it is fetched. The id is what makes the
+ * fingerprint account-scoped, so guessing or omitting it would defeat the property the tus path
+ * exists to provide.
  */
-export function readPending(): PendingUpload[] {
+async function resolveAccountId(accountId?: string): Promise<string> {
+  if (accountId) return accountId;
   try {
-    const raw = localStorage.getItem(PENDING_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const cutoff = Date.now() - PENDING_MAX_AGE_MS;
-    return parsed.filter((item): item is PendingUpload => {
-      if (typeof item !== "object" || item === null) return false;
-      const r = item as Partial<PendingUpload>;
-      return (
-        typeof r.id === "string" &&
-        typeof r.dir === "string" &&
-        typeof r.name === "string" &&
-        typeof r.size === "number" &&
-        typeof r.lastModified === "number" &&
-        typeof r.offset === "number" &&
-        (r.ranges === undefined || (Array.isArray(r.ranges) && r.ranges.every(isUploadRange))) &&
-        typeof r.chunk === "number" &&
-        typeof r.updatedAt === "number" &&
-        r.updatedAt >= cutoff
-      );
+    const me = await api.me();
+    return me.id;
+  } catch (err) {
+    throw new UploadError({
+      code: err instanceof APIError && err.status === 401 ? "unauthenticated" : "upload_failed",
+      status: err instanceof APIError ? err.status : 0,
+      message: err instanceof Error ? err.message : "",
     });
-  } catch {
-    // Unreadable storage is not a reason to fail the view; it just means nothing can be resumed.
-    return [];
   }
 }
 
-function writePending(list: PendingUpload[]): void {
-  try {
-    if (list.length === 0) localStorage.removeItem(PENDING_KEY);
-    else localStorage.setItem(PENDING_KEY, JSON.stringify(list));
-  } catch {
-    /* private mode: resume across reloads is simply unavailable, uploads still work */
+/** pendingFor lists the records for one account, newest first. */
+export function pendingFor(accountId: string): PendingSummary[] {
+  const tus = readTusPending()
+    .filter((r) => r.accountId === accountId)
+    .map((r) => ({
+      protocol: "tus" as const,
+      key: r.key,
+      name: r.name,
+      dir: r.dir,
+      size: r.size,
+      offset: 0,
+      expiresAt: r.expiresAt,
+      sha256: r.sha256,
+    }));
+  // The legacy records carry no account: they predate it. They are listed for every account, which
+  // is exactly the shared-browser leak the tus path closes — and the reason the legacy path shows
+  // them rather than hiding state it cannot attribute.
+  const legacy = readLegacyPending().map((r) => ({
+    protocol: "legacy" as const,
+    key: r.id,
+    name: r.name,
+    dir: r.dir,
+    size: r.size,
+    offset: r.offset,
+    expiresAt: null,
+    sha256: "",
+  }));
+  return [...tus, ...legacy].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** runUpload sends one file, resuming when the account already has a session for those bytes. */
+export async function runUpload(options: RunOptions): Promise<UploadResult> {
+  if (options.signal?.aborted) {
+    throw new UploadError({ code: "cancelled", status: 0, message: "" });
   }
-}
-
-/** rememberPending inserts or replaces one record by session id. */
-function rememberPending(rec: PendingUpload): void {
-  writePending([...readPending().filter((r) => r.id !== rec.id), rec]);
-}
-
-/** forgetPending drops a record that is finished, aborted or no longer known to the server. */
-export function forgetPending(id: string): void {
-  writePending(readPending().filter((r) => r.id !== id));
-}
-
-/** normalizeRanges clamps to the file, sorts, and merges touching/overlapping intervals. */
-function normalizeRanges(ranges: UploadRange[] | undefined, size: number): UploadRange[] {
-  if (!ranges) return [];
-  const cleaned: UploadRange[] = [];
-  for (const r of ranges) {
-    if (!isUploadRange(r)) continue;
-    const start = Math.max(0, Math.min(size, Math.floor(r.start)));
-    const end = Math.max(0, Math.min(size, Math.floor(r.end)));
-    if (end > start) cleaned.push({ start, end });
+  if (uploadProtocol() === "legacy") {
+    const outcome = await uploadLegacy(options.dir, options.file, (sent) => options.onProgress?.(sent, options.file.size), options.signal);
+    return { ...outcome, protocol: "legacy" };
   }
-  cleaned.sort((a, b) => a.start - b.start);
-  const merged: UploadRange[] = [];
-  for (const r of cleaned) {
-    const last = merged[merged.length - 1];
-    if (last && r.start <= last.end) {
-      if (r.end > last.end) last.end = r.end;
-    } else {
-      merged.push({ ...r });
-    }
-  }
-  return merged;
-}
 
-function sumRanges(ranges: UploadRange[]): number {
-  return ranges.reduce((sum, r) => sum + (r.end - r.start), 0);
-}
-
-/** contiguousOffset is the acknowledged prefix: every byte below it is present. */
-function contiguousOffset(ranges: UploadRange[]): number {
-  let offset = 0;
-  for (const r of ranges) {
-    if (r.start > offset) break;
-    if (r.end > offset) offset = r.end;
-  }
-  return offset;
-}
-
-function isCovered(ranges: UploadRange[], task: UploadRange): boolean {
-  return ranges.some((r) => r.start <= task.start && r.end >= task.end);
-}
-
-function appendMissing(out: UploadRange[], from: number, to: number, chunk: number): void {
-  for (let start = from; start < to; start += chunk) {
-    out.push({ start, end: Math.min(start + chunk, to) });
-  }
-}
-
-/** missingChunks is the set of chunk-sized ranges not covered by `ranges`, in file order. */
-function missingChunks(size: number, ranges: UploadRange[], chunk: number): UploadRange[] {
-  const width = Math.max(1, chunk);
-  const out: UploadRange[] = [];
-  let pos = 0;
-  for (const r of ranges) {
-    if (r.end <= pos) continue;
-    if (r.start > pos) appendMissing(out, pos, Math.min(r.start, size), width);
-    pos = Math.max(pos, r.end);
-    if (pos >= size) break;
-  }
-  if (pos < size) appendMissing(out, pos, size, width);
-  return out;
+  const accountId = await resolveAccountId(options.accountId);
+  const outcome = await runTusUpload({
+    accountId,
+    dir: options.dir,
+    file: options.file,
+    signal: options.signal,
+    onProgress: options.onProgress,
+    onHashing: options.onHashing,
+  });
+  return {
+    node: outcome.node,
+    dir: outcome.dir,
+    name: outcome.name,
+    sha256: outcome.sha256,
+    verified: outcome.verified,
+    scan: outcome.scan,
+    resumed: outcome.resumed,
+    protocol: "tus",
+  };
 }
 
 /**
- * runChunkWave sends `tasks` with at most MAX_PARALLEL_CHUNKS requests in flight.
+ * resumeUpload continues the upload for a file the person picked again.
  *
- * The workers share `onAccept`, which merges whatever the server reports. A conflict does not
- * retry the same range blindly: the server's ranges are merged, the wave ends, and the caller
- * recomputes what is missing. That keeps a partially-overlapping range from livelocking.
+ * On the tus path this is `runUpload`: the digest and the account-scoped record are what find the
+ * session, so a separate resume path would be the same code with one more place to forget a check.
+ * What it adds is the refusal when there is nothing to resume, so picking an unrelated file says so
+ * rather than silently starting a fresh upload.
  */
-async function runChunkWave(
-  id: string,
-  file: File,
-  tasks: UploadRange[],
-  getRanges: () => UploadRange[],
-  onAccept: (ranges: UploadRange[]) => void,
-): Promise<unknown | null> {
-  let cursor = 0;
-  let stopped = false;
-  let fatal: unknown | null = null;
+export async function resumeUpload(options: RunOptions): Promise<UploadResult> {
+  const accountId = await resolveAccountId(options.accountId);
+  if (uploadProtocol() === "legacy") {
+    const rec = readLegacyPending().find(
+      (r) => r.name === options.file.name && r.size === options.file.size && r.lastModified === options.file.lastModified,
+    );
+    if (!rec) {
+      throw new APIError(0, "no_match", "no unfinished upload matches that file");
+    }
+    if (options.signal?.aborted) throw new UploadError({ code: "cancelled", status: 0, message: "" });
+    const outcome = await resumeLegacy(
+      rec,
+      options.file,
+      (sent) => options.onProgress?.(sent, options.file.size),
+      options.signal,
+    );
+    return { ...outcome, protocol: "legacy" };
+  }
 
-  const worker = async (): Promise<void> => {
-    while (!stopped) {
-      const index = cursor++;
-      const task = tasks[index];
-      if (!task) return;
-      if (isCovered(getRanges(), task)) continue;
+  if (!findTusPending(readTusPending(), accountId, options.file.name)) {
+    throw new APIError(0, "no_match", "no unfinished upload matches that file");
+  }
+  return runUpload({ ...options, accountId });
+}
 
-      let attempt = 0;
-      while (!stopped) {
+/** cancelPending removes the record for one file, after the engine has terminated its session. */
+export function forgetPending(accountId: string, name: string): void {
+  const rec = findTusPending(readTusPending(), accountId, name);
+  if (rec) removeTusPending(rec.key);
+}
+
+/** discardPending terminates every recorded session and clears both stores. */
+export async function discardPending(accountId: string): Promise<void> {
+  if (uploadProtocol() === "tus") {
+    for (const rec of readTusPending().filter((r) => r.accountId === accountId)) {
+      if (rec.uploadUrl) {
         try {
-          const result = await api.putChunk(
-            id,
-            task.start,
-            task.end - 1,
-            file.size,
-            file.slice(task.start, task.end),
-          );
-          if (stopped) return;
-          if (result.conflict) {
-            // A server that predates `ranges` reports only the contiguous offset; treating it
-            // as [0,offset) is the same compatibility rule pumpChunks uses for a status response.
-            onAccept(
-              result.ranges.length > 0
-                ? result.ranges
-                : result.offset > 0
-                  ? [{ start: 0, end: result.offset }]
-                  : [],
-            );
-            break;
-          }
-          onAccept(result.ranges.length > 0 ? result.ranges : [task]);
-          break;
-        } catch (err) {
-          if (err instanceof APIError && err.status === 404) {
-            // Expired, aborted, or staging was cleaned up. The record cannot be resumed.
-            forgetPending(id);
-            stopped = true;
-            fatal = err;
-            return;
-          }
-          attempt += 1;
-          if (attempt > MAX_CHUNK_ATTEMPTS) {
-            // Deliberately NOT aborted. Aborting would discard the staged bytes and make the
-            // record useless, which is exactly what it used to do: a long outage destroyed the
-            // progress it was supposed to preserve. The session expires on its own, and the
-            // discard action aborts it when the person decides not to continue.
-            stopped = true;
-            fatal = err;
-            return;
-          }
-          // Retry the same range. If the server did receive it, the next response merges the
-          // acknowledged set and the range is skipped.
-          await new Promise((resolve) => setTimeout(resolve, Math.min(500 * attempt, 4000)));
+          await fetch(rec.uploadUrl, {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: { "Tus-Resumable": "1.0.0" },
+          });
+        } catch {
+          // The session expires by TTL.
         }
       }
     }
-  };
-
-  const workers = Math.min(MAX_PARALLEL_CHUNKS, tasks.length);
-  await Promise.all(Array.from({ length: workers }, () => worker()));
-  return fatal;
-}
-
-/**
- * pumpChunks sends every missing range, then publishes the file.
- *
- * Shared by a fresh upload and a resume because they are the same operation from different
- * starting states.
- */
-async function pumpChunks(
-  rec: PendingUpload,
-  file: File,
-  onProgress: (sent: number) => void,
-): Promise<FileNode> {
-  let chunk = rec.chunk > 0 ? rec.chunk : CHUNK_THRESHOLD;
-  let ranges = normalizeRanges(rec.ranges, file.size);
-
-  try {
-    const status = await api.uploadStatus(rec.id);
-    ranges = normalizeRanges(
-      status.ranges && status.ranges.length > 0
-        ? status.ranges
-        : status.offset > 0
-          ? [{ start: 0, end: status.offset }]
-          : [],
-      file.size,
-    );
-    if (status.chunk_size > 0) chunk = status.chunk_size;
-  } catch (err) {
-    if (err instanceof APIError) {
-      if (err.status === 404) {
-        forgetPending(rec.id);
-        throw err;
-      }
-      if (err.status === 0 || err.status === 401 || err.status === 403) {
-        throw err;
-      }
-    }
-    // A transient status failure should not make a resumable upload fail; the local hint is a
-    // safe starting point because every chunk is still checked against the server's answer.
+    clearTusPending();
   }
-  chunk = Math.max(1, chunk);
-
-  let record: PendingUpload = {
-    ...rec,
-    chunk,
-    offset: contiguousOffset(ranges),
-    ranges,
-    updatedAt: Date.now(),
-  };
-  rememberPending(record);
-
-  const accept = (incoming: UploadRange[]) => {
-    ranges = normalizeRanges([...ranges, ...incoming], file.size);
-    record = {
-      ...record,
-      offset: contiguousOffset(ranges),
-      ranges,
-      updatedAt: Date.now(),
-    };
-    rememberPending(record);
-    onProgress(sumRanges(ranges));
-  };
-  onProgress(sumRanges(ranges));
-
-  // A conflict can reveal a hole the local set did not know about, so recompute after every
-  // wave. Eight is well past the number of rounds a correct server and client need; it exists
-  // so a persistently refused chunk fails loudly instead of looping.
-  for (let round = 0; round < 8; round++) {
-    const missing = missingChunks(file.size, ranges, chunk);
-    if (missing.length > 0) {
-      const fatal = await runChunkWave(rec.id, file, missing, () => ranges, accept);
-      if (fatal) throw fatal;
-      continue;
-    }
-
-    try {
-      const node = await api.completeUpload(rec.id);
-      forgetPending(rec.id);
-      return node;
-    } catch (err) {
-      // Finish re-derives completeness from the server's ranges. If it disagrees with us, its
-      // answer wins and one more wave fills the difference.
-      if (err instanceof APIError && err.status === 409 && err.ranges && err.ranges.length > 0) {
-        accept(err.ranges);
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  throw new APIError(0, "upload_incomplete", "the server did not acknowledge every range");
-}
-
-/**
- * uploadOne sends one file, using chunks when it is large enough to be worth resuming.
- *
- * A dropped connection on a 20 GiB file used to mean starting over. Now the retry loop resumes
- * from the server's acknowledged ranges, and a 409 is not a failure but the answer to "what do
- * you already have".
- */
-export async function uploadOne(
-  dir: string,
-  file: File,
-  onProgress: (sent: number) => void,
-): Promise<FileNode> {
-  if (file.size <= CHUNK_THRESHOLD) {
-    const node = await api.upload(dir, file);
-    onProgress(file.size);
-    return node;
-  }
-
-  const session = await api.startUpload(dir, file.name, file.size);
-  const rec: PendingUpload = {
-    id: session.id,
-    dir,
-    name: file.name,
-    size: file.size,
-    lastModified: file.lastModified,
-    offset: session.offset,
-    ranges: normalizeRanges(session.ranges, file.size),
-    chunk: session.chunk_size > 0 ? session.chunk_size : CHUNK_THRESHOLD,
-    updatedAt: Date.now(),
-  };
-  rememberPending(rec);
-  return pumpChunks(rec, file, onProgress);
-}
-
-/**
- * resumeUpload continues a session recorded before a reload.
- *
- * The File object is the one thing a browser cannot keep: a reload loses the bytes, so the
- * person has to pick the file again. What is checked is name + size + lastModified, and it is
- * worth being precise about what that does and does not prove:
- *
- *   CATCHES   the ordinary mistakes — a different file picked by accident, a renamed file, a
- *             file that was edited and saved since (its mtime moved), a truncation (its size
- *             moved).
- *
- *   DOES NOT  prove the bytes are identical. A file rewritten in place while preserving both
- *   CATCH     its length and its modification time is indistinguishable from the original here,
- *             and the server cannot help: it was told a name and a length and never saw the
- *             rest. Nor does anything in the record identify the ACCOUNT, so on a shared
- *             browser the list is whoever signed in last.
- */
-export async function resumeUpload(
-  rec: PendingUpload,
-  file: File,
-  onProgress: (sent: number) => void,
-): Promise<FileNode> {
-  if (file.size !== rec.size || file.lastModified !== rec.lastModified) {
-    throw new APIError(0, "file_changed", "the selected file is not the one that was uploading");
-  }
-  return pumpChunks(rec, file, onProgress);
-}
-
-/** discard abandons every recorded session and releases its staged bytes. */
-export async function discardPending(): Promise<void> {
-  for (const rec of readPending()) {
-    await api.abortUpload(rec.id);
-  }
-  writePending([]);
+  await discardLegacy();
 }
