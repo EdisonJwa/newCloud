@@ -13,6 +13,7 @@
     "contrast": "node scripts/contrast.mjs",
     "i18n": "node scripts/i18n-check.mjs",
     "vendor": "node scripts/vendor-check.mjs",
+    "test": "node --import ./scripts/ts-loader.mjs --test \"src/**/*.test.ts\"",
     "ui:verify": "node scripts/ui-verify.mjs",
     "gen:api:check": "openapi-typescript openapi.yaml -o src/api-types.ts && git diff --ignore-cr-at-eol --exit-code -- src/api-types.ts",
     "check": "pnpm typecheck && pnpm contrast && pnpm i18n && pnpm vendor"
@@ -20,9 +21,11 @@
   "dependencies": {
     "openapi-fetch": "^0.17.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "tus-js-client": "^4.3.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.1.0",

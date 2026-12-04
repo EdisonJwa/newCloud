@@ -1,4 +1,4 @@
-// Settings — where the capabilities that are not primary destinations live.
+﻿// Settings — where the capabilities that are not primary destinations live.
 //
 // The product has four surfaces that are real and tested but are not places people work:
 // Trash (undo a delete), Activity (the audit log), Access (app passwords, WebDAV, folder ACLs)
@@ -14,6 +14,7 @@ import { api, APIError } from "../api";
 import { useI18n } from "../i18n";
 import { EmptyState, ErrorState, FileTile, Icon, Skeleton, useToast, kindLabel } from "../ui";
 import { NewPasswordDialog } from "../components/Dialogs";
+import { setUploadProtocol, uploadProtocol, type UploadProtocol } from "../upload";
 import { FolderAccess } from "../components/FolderAccess";
 import { AccountAdmin } from "./Admin";
 import { Activity } from "./Activity";
@@ -370,9 +371,65 @@ function Access({ reloadKey }: { reloadKey: number }) {
 
       <FolderAccess />
 
+      <UploadProtocolSection />
+
       {creating ? (
         <NewPasswordDialog onClose={() => setCreating(false)} onDone={load} />
       ) : null}
     </div>
+  );
+}
+
+/* --------------------------------------------------------- upload protocol --- */
+
+/**
+ * UploadProtocolSection is the switch ADR-0016's deprecation window needs.
+ *
+ * Both protocols work for one release, so the choice has to be reachable without a redeploy: a
+ * per-browser setting is the smallest thing that can roll one user back after a bad tus update, and
+ * it is also the way a reviewer can exercise the old path deliberately. The text says what differs
+ * rather than "advanced", because the difference is user-visible: the legacy path cannot tell two
+ * accounts apart on a shared browser, and it sends no checksums.
+ */
+function UploadProtocolSection() {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [protocol, setProtocol] = useState<UploadProtocol>(() => uploadProtocol());
+
+  const choose = (next: UploadProtocol) => {
+    setUploadProtocol(next);
+    setProtocol(next);
+    toast.info(t(next === "tus" ? "upload.protocol.savedTus" : "upload.protocol.savedLegacy"));
+  };
+
+  return (
+    <section>
+      <h2 className="wc-section__title">{t("upload.protocol.title")}</h2>
+      <p className="serein-hint wc-settings-note">{t("upload.protocol.hint")}</p>
+      <div role="radiogroup" aria-label={t("upload.protocol.title")} className="wc-stack" style={{ gap: 8 }}>
+        {(["tus", "legacy"] as const).map((value) => (
+          <label key={value} className="wc-list__row" style={{ cursor: "pointer" }}>
+            <input
+              type="radio"
+              name="upload-protocol"
+              value={value}
+              checked={protocol === value}
+              onChange={() => choose(value)}
+            />
+            <span className="wc-list__main">
+              <span className="wc-list__title">
+                {t(value === "tus" ? "upload.protocol.tus" : "upload.protocol.legacy")}
+              </span>
+              <span className="wc-list__meta">
+                {t(value === "tus" ? "upload.protocol.tusDetail" : "upload.protocol.legacyDetail")}
+              </span>
+            </span>
+            {protocol === value ? (
+              <span className="serein-badge serein-badge--success">{t("upload.protocol.active")}</span>
+            ) : null}
+          </label>
+        ))}
+      </div>
+    </section>
   );
 }

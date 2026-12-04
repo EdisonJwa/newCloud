@@ -1,4 +1,4 @@
-// Files.
+﻿// Files.
 //
 // One listing. Folders are the first rows of the same table as the files: same height, same
 // columns, same hover, same actions, distinguished by their tile and their item count. The
@@ -46,13 +46,16 @@ import {
   type TransferOp,
 } from "../components/Dialogs";
 import {
-  CHUNK_THRESHOLD,
   discardPending,
-  readPending,
+  pendingFor,
   resumeUpload,
-  uploadOne,
-  type PendingUpload,
+  runUpload,
+  uploadProtocol,
+  type PendingSummary,
+  type UploadProtocol,
 } from "../upload";
+import { UploadQueue, errorCodeOf, isActive, isFinished, type QueueItem } from "../upload-queue";
+import { UploadQueuePanel } from "../components/UploadQueue";
 import { Inspector } from "./Inspector";
 import { TagChips } from "../components/Social";
 import type { FileNode, Share } from "../types";
@@ -194,18 +197,14 @@ export function Files({
     | { kind: "transfer"; op: TransferOp; entries: FileNode[] }
     | null
   >(null);
-  const [upload, setUpload] = useState<{
-    done: number;
-    total: number;
-    bytesDone: number;
-    bytesTotal: number;
-  } | null>(null);
+  const [queue, setQueue] = useState<readonly QueueItem[]>([]);
   const [dragging, setDragging] = useState(false);
   const [dragTarget, setDragTarget] = useState<string | null>(null);
   const [moving, setMoving] = useState<{ entry: FileNode; x: number; y: number } | null>(null);
-  const [pending, setPending] = useState<PendingUpload[]>(() => readPending());
+  const [pending, setPending] = useState<PendingSummary[]>([]);
   const [resuming, setResuming] = useState(false);
   const [shares, setShares] = useState<Share[] | null>(null);
+  const [protocol] = useState<UploadProtocol>(() => uploadProtocol());
 
   const listRef = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -402,54 +401,120 @@ export function Files({
 
   /* ---------- uploads ---------- */
 
-  const uploadFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return;
-      if (upload) {
-        toast.error(t("toast.uploading"));
-        return;
-      }
-      const bytesTotal = files.reduce((sum, f) => sum + f.size, 0);
-      setUpload({ done: 0, total: files.length, bytesDone: 0, bytesTotal });
-      // Set here rather than in an effect: the guard must exist for exactly as long as an
-      // upload can be in flight, including between the last byte and the reload below.
-      const onBeforeUnload = (e: BeforeUnloadEvent) => {
-        e.preventDefault();
-      };
-      window.addEventListener("beforeunload", onBeforeUnload);
-      let done = 0;
-      let failed = 0;
-      let bytesDone = 0;
+  // The queue owns the per-file state machine; the view only renders it.
+  const accountId = me?.id ?? "";
+  // The queue is built once, so its runner reads the account through a ref: `me` arrives after the
+  // first render, and a closure over the initial empty string would keep the queue unscoped.
+  const accountRef = useRef(accountId);
+  accountRef.current = accountId;
+  // Same reason for the refresh: the queue outlives any single render, and a captured `reload`
+  // would keep reloading the directory that was current when the view mounted.
+  const refreshRef = useRef<() => void>(() => {});
 
-      for (const file of files) {
-        const onProgress = (sent: number) => {
-          setUpload({ done, total: files.length, bytesDone: bytesDone + sent, bytesTotal });
-        };
-        try {
-          await uploadOne(dir, file, onProgress);
-          done += 1;
-          bytesDone += file.size;
-        } catch {
-          failed += 1;
-          bytesDone += file.size;
-        }
-        setUpload({ done: done + failed, total: files.length, bytesDone, bytesTotal });
-      }
-      setUpload(null);
-      window.removeEventListener("beforeunload", onBeforeUnload);
+  const refreshPending = useCallback(() => {
+    if (!accountId) {
+      setPending([]);
+      return;
+    }
+    setPending(pendingFor(accountId));
+  }, [accountId]);
+
+  useEffect(() => {
+    refreshPending();
+  }, [refreshPending, protocol]);
+
+  // The queue's completion callback goes through this ref, so it always reloads the CURRENT folder.
+  useEffect(() => {
+    refreshRef.current = () => {
       reload();
-      setPending(readPending());
-      if (failed === 0) {
-        const message = t("toast.uploaded", { n: done });
-        toast.success(message);
-        announce(message);
-      } else {
-        // Partial outcomes are reported as such; "uploaded" alone would be a lie.
-        toast.error(t("toast.uploadSome", { done, failed }));
-      }
-    },
-    [dir, reload, toast, t, upload, announce],
-  );
+      refreshPending();
+    };
+  }, [reload, refreshPending]);
+
+  // The queue reports every change; the view stores a copy. `onChange` fires from the runner's
+  // callbacks as well as from user actions, so this is the single place state is written.
+  //
+  // The queue is created once for the lifetime of the view. The destination travels with each ITEM
+  // rather than with the queue, so navigating to another folder mid-batch can neither send a file to
+  // the wrong place nor restart a running one; a retry of an old row goes where it was dropped.
+  const queueRef = useRef<UploadQueue | null>(null);
+  if (queueRef.current === null) {
+    queueRef.current = new UploadQueue({
+      run: (options) =>
+        runUpload({
+          dir: options.dir,
+          file: options.file,
+          accountId: accountRef.current,
+          signal: options.signal,
+          onProgress: options.onProgress,
+          onHashing: options.onHashing,
+        }),
+      digestRequired: uploadProtocol() === "tus",
+      onChange: (items) => {
+        setQueue(items);
+        const finished = items.filter((i) => isFinished(i.phase));
+        if (finished.length === items.length && finished.length > 0) {
+          // A batch that has fully finished: the listing and the resume panel are both stale.
+          refreshRef.current();
+        }
+      },
+    });
+  }
+
+  const uploadFiles = useCallback((files: File[]) => {
+    if (files.length === 0) return;
+    const queueInstance = queueRef.current;
+    if (!queueInstance) return;
+    queueInstance.clearFinished();
+    queueInstance.add(files, dir);
+  }, [dir]);
+
+  // A guard while bytes are moving or waiting: leaving the page loses the File objects, which is why
+  // a reload cannot resume without the person picking the file again. It covers `queued` too, because
+  // a file that has not started yet is just as lost.
+  const activeUploads = queue.filter((item) => isActive(item.phase) || item.phase === "queued").length;
+  useEffect(() => {
+    if (activeUploads === 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [activeUploads]);
+
+  // The batch's outcome is announced once, when it stops moving. Reporting each file would produce
+  // a toast per file; reporting nothing would leave a failed one silent.
+  const announcedRun = useRef(0);
+  useEffect(() => {
+    if (queue.length === 0) {
+      announcedRun.current = 0;
+      return;
+    }
+    if (activeUploads > 0) return;
+    // Announced once per batch: a later dismissal shrinks the queue and must not re-announce, so
+    // the marker is the largest length seen rather than the current one.
+    if (queue.length <= announcedRun.current) return;
+    announcedRun.current = queue.length;
+    const done = queue.filter((i) => i.phase === "done").length;
+    const awaiting = queue.filter((i) => i.phase === "awaiting_scan").length;
+    const failed = queue.filter((i) => i.phase === "failed" || i.phase === "blocked").length;
+    const cancelled = queue.filter((i) => i.phase === "cancelled").length;
+    if (failed === 0 && cancelled === 0 && awaiting === 0 && done > 0) {
+      const message = t("toast.uploaded", { n: done });
+      toast.success(message);
+      announce(message);
+      return;
+    }
+    if (failed === 0 && cancelled === 0 && awaiting > 0) {
+      const message = t("toast.uploadedPendingScan", { n: awaiting });
+      toast.info(message);
+      announce(message);
+      return;
+    }
+    if (failed > 0 || cancelled > 0) {
+      toast.error(t("toast.uploadSome", { done, failed: failed + cancelled }));
+    }
+  }, [queue, activeUploads, toast, t, announce]);
 
   const resumePicked = useCallback(
     async (files: File[]) => {
@@ -458,32 +523,42 @@ export function Files({
       let resumed = 0;
       try {
         for (const file of files) {
-          const rec = readPending().find(
-            (r) => r.name === file.name && r.size === file.size && r.lastModified === file.lastModified,
-          );
-          if (!rec) {
-            toast.error(t("uploads.noMatch", { name: file.name }));
-            continue;
-          }
           try {
-            await resumeUpload(rec, file, () => {});
+            const outcome = await resumeUpload({
+              dir,
+              file,
+              accountId,
+              onProgress: () => {},
+              onHashing: () => {},
+            });
             resumed += 1;
+            if (!outcome.resumed) {
+              // The record was found but its bytes no longer match, so the engine abandoned the old
+              // session and sent the file from zero. That is the correct outcome and a surprising
+              // one, so it is said rather than shown as an ordinary resume.
+              toast.info(t("uploads.fileChanged", { name: file.name }));
+            }
           } catch (err) {
-            toast.error(
-              err instanceof APIError && err.code === "file_changed"
-                ? t("uploads.fileChanged", { name: file.name })
-                : t("uploads.resumeFailed", { name: file.name }),
-            );
+            const code = errorCodeOf(err) ?? (err instanceof APIError ? err.code : "");
+            if (code === "no_match") {
+              toast.error(t("uploads.noMatch", { name: file.name }));
+            } else if (code === "file_changed" || code === "upload_failed") {
+              toast.error(t("uploads.fileChanged", { name: file.name }));
+            } else if (code === "not_found" || code === "session_expired") {
+              toast.error(t("uploads.sessionExpired", { name: file.name }));
+            } else {
+              toast.error(t("uploads.resumeFailed", { name: file.name }));
+            }
           }
         }
       } finally {
-        setPending(readPending());
+        refreshPending();
         setResuming(false);
         reload();
       }
       if (resumed > 0) toast.success(t("uploads.resumed", { n: resumed }));
     },
-    [t, toast, reload],
+    [t, toast, reload, dir, accountId, refreshPending],
   );
 
   useEffect(() => {
@@ -772,7 +847,6 @@ export function Files({
             className="serein-btn"
             aria-label={t("files.upload")}
             onClick={() => fileInput.current?.click()}
-            disabled={upload !== null}
           >
             <Icon name="upload" size={13} />
             <span className="serein-btn__label">{t("files.upload")}</span>
@@ -780,25 +854,23 @@ export function Files({
         </div>
       </div>
 
-      {upload ? (
-        <div className="wc-progress-inline" role="status">
-          <span className="serein-spinner" aria-hidden="true" />
-          <span>{t("files.uploading", { done: upload.done, total: upload.total })}</span>
-          {upload.bytesTotal > CHUNK_THRESHOLD ? (
-            <progress
-              className="wc-meter"
-              max={upload.bytesTotal}
-              value={upload.bytesDone}
-              aria-label={t("files.uploadProgress")}
-            />
-          ) : null}
-        </div>
+      {queue.length > 0 ? (
+        <UploadQueuePanel
+          items={queue}
+          onCancel={(id) => queueRef.current?.cancel(id)}
+          onRetry={(id) => queueRef.current?.retry(id)}
+          onRemove={(id) => queueRef.current?.remove(id)}
+          onClear={() => queueRef.current?.clearFinished()}
+        />
       ) : null}
 
       {pending.length > 0 ? (
         <div className="wc-resumebar" role="status">
           <Icon name="upload" size={13} />
           <span>{t("uploads.pending", { n: pending.length })}</span>
+          {protocol === "legacy" ? (
+            <span className="wc-resumebar__note">{t("uploads.legacyNote")}</span>
+          ) : null}
           {/* The picker is how the browser gets the bytes back. It is one control rather than
               a row per session: the person has the file, not the session id. */}
           <button
@@ -817,7 +889,7 @@ export function Files({
               // Discard throws away every resumable session at once, and the files on the
               // caller's disk are the only copy of what was half-uploaded — confirm first.
               if (!window.confirm(t("uploads.discardConfirm", { n: pending.length }))) return;
-              void discardPending().then(() => {
+              void discardPending(accountId).then(() => {
                 setPending([]);
                 toast.info(t("uploads.discarded"));
               });

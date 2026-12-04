@@ -88,6 +88,135 @@
   font: var(--serein-type-meta);
 }
 
+/* The legacy note only appears when the old protocol is selected, and it has to read as an
+   explanation rather than as another warning: it inherits the bar's tone but not its weight. */
+.wc-resumebar__note {
+  flex: 1 1 100%;
+  opacity: 0.85;
+}
+
+/* ------------------------------------------------------------ upload queue -- */
+
+/*
+ * One row per file. The grid is name / bar-or-size / status / actions, and the columns are
+ * `minmax(0, 1fr)` for the name for the reason every table cell with a filename needs it: without
+ * it a 200-character name widens the whole page instead of ellipsising.
+ */
+.wc-uploadqueue {
+  margin-bottom: var(--serein-space-4);
+  border: 1px solid var(--serein-border);
+  border-radius: 10px;
+  background: var(--serein-surface);
+}
+
+.wc-uploadqueue__head {
+  display: flex;
+  align-items: center;
+  gap: var(--serein-space-3);
+  padding: var(--serein-space-2) var(--serein-space-4);
+  border-bottom: 1px solid var(--serein-border);
+  font: var(--serein-type-meta);
+  color: var(--serein-text-secondary);
+}
+
+.wc-uploadqueue__title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* A finished batch has nothing to spin for. The spinner is Serein's; hiding its animation when
+   the queue is idle keeps the panel honest about whether work is happening. */
+.serein-spinner[data-idle="true"] {
+  visibility: hidden;
+}
+
+.wc-uploadqueue__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.wc-uploadqueue__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(80px, 0.6fr) minmax(0, auto) auto;
+  align-items: center;
+  gap: var(--serein-space-3);
+  padding: 6px var(--serein-space-4);
+  font: var(--serein-type-meta);
+}
+
+.wc-uploadqueue__row + .wc-uploadqueue__row {
+  border-top: 1px solid var(--serein-border-subtle, var(--serein-border));
+}
+
+.wc-uploadqueue__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--serein-text);
+}
+
+.wc-uploadqueue__meter {
+  width: 100%;
+}
+
+.wc-uploadqueue__size {
+  color: var(--serein-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.wc-uploadqueue__status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--serein-text-secondary);
+  white-space: nowrap;
+}
+
+.wc-uploadqueue__tag {
+  font-size: 0.85em;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--serein-accent-soft, var(--serein-border));
+  color: var(--serein-text-secondary);
+}
+
+.wc-uploadqueue__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: end;
+}
+
+/* A phone cannot afford five columns. The size folds away (it is in the status text) and the
+   actions move under the name, so cancel and retry stay reachable with a thumb. */
+@media (max-width: 700px) {
+  .wc-uploadqueue__row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "dot name actions"
+      "dot status actions";
+    row-gap: 2px;
+  }
+  .wc-uploadqueue__row > .serein-status-dot {
+    grid-area: dot;
+  }
+  .wc-uploadqueue__name {
+    grid-area: name;
+  }
+  .wc-uploadqueue__size,
+  .wc-uploadqueue__meter {
+    display: none;
+  }
+  .wc-uploadqueue__status {
+    grid-area: status;
+  }
+  .wc-uploadqueue__actions {
+    grid-area: actions;
+  }
+}
+
 /* ---------------------------------------------------------------- toolbar ---- */
 
 /* The filter field sits in the action bar's tool cluster. It is a filter, not the global
