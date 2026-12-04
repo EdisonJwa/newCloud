@@ -16,10 +16,10 @@ Readiness verdicts:
 
 | Component | Pinned | PQC-relevant capability | Verdict |
 | --- | --- | --- | --- |
-| Go toolchain (minimum) | 1.26.0 | ML-KEM yes; **ML-DSA no** | not ready for signatures |
-| Go toolchain (CI) | 1.26.11 | as above | not ready for signatures |
-| Go toolchain (release) | from go.mod | as above | not ready for signatures |
-| Go toolchain (image) | golang:1.26-bookworm | as above | not ready for signatures |
+| Go toolchain (minimum) | 1.27.0 | ML-KEM and ML-DSA | ready |
+| Go toolchain (CI) | 1.27.4 | as above | ready |
+| Go toolchain (release) | 1.27.4 (pinned) | as above | ready |
+| Go toolchain (image) | golang:1.27.4-bookworm | as above | ready |
 | Go toolchain (dev workstation, measured) | 1.27.3 | ML-KEM, ML-DSA, x509 ML-DSA, TLS MLDSA*, SSH ML-DSA | ready |
 | golang.org/x/crypto | v0.58.0 | SSH hybrid KEX default; SSH ML-DSA on 1.27+ | ready (KEX) |
 | github.com/go-jose/go-jose/v4 | v4.1.6 (indirect) | no ML-DSA | **not ready** |
@@ -49,45 +49,48 @@ question "which Go version compiled it".
 | 1.26 | yes (+Encapsulator, +mlkemtest) | + SecP256r1MLKEM768, SecP384r1MLKEM1024 | no | no | no | no |
 | 1.27 | yes | + MLKEM1024 (opt-in) | **yes** | **MLDSA44/65/87, default-advertised** | **yes** | **yes** (not under FIPS v1.0.0) |
 
-Measured on the development workstation: go1.27.3 windows/amd64. That is the only environment in the
-project where crypto/mldsa exists.
+Measured on the development workstation: go1.27.3 windows/amd64. Every supported build context now
+uses a 1.27 toolchain, so this is no longer the only environment with crypto/mldsa.
 
-### 2.1 The skew, and why it is a finding rather than a footnote
+### 2.1 The skew, and how it was closed
 
-| Environment | Resolves to | Source |
+Until 2026-12-04 the build contexts resolved to different Go versions:
+
+| Environment | Resolves to (before) | Source |
 | --- | --- | --- |
 | go.mod minimum | 1.26.0 | go.mod line 3 |
 | CI: test, vet, windows, web, vulncheck | 1.26.11 | .github/workflows/ci.yml |
-| Release | whatever setup-go picks for go.mod | .github/workflows/release.yml: go-version-file: go.mod |
+| Release | whatever setup-go picked for go.mod | .github/workflows/release.yml: go-version-file: go.mod |
 | Container | Go 1.26 in golang:1.26-bookworm | deploy/Dockerfile |
 | Developer build | 1.27.3 | go version |
 
-Two concrete consequences:
+That produced two consequences: a released binary could not verify or produce ML-DSA, and the same
+source had different algorithm availability per builder because
+golang.org/x/crypto@v0.58.0/ssh/mldsa.go carries the constraint
 
-1. **A released binary cannot verify or produce ML-DSA**, because the release workflow pins to go.mod's
-   floor. Any statement of the form "newCloud supports ML-DSA" is false for the artefacts users
-   actually download until that changes.
-2. **The same source produces different algorithm availability per builder.**
-   golang.org/x/crypto@v0.58.0/ssh/mldsa.go carries the constraint
+    //go:build go1.27 && !fips140v1.0
 
-       //go:build go1.27 && !fips140v1.0
+so SSH ML-DSA host-key algorithms were compiled into a developer's local binary and into no CI,
+release, or container binary.
 
-   so SSH ML-DSA host-key algorithms are compiled into a developer's local binary and into no CI,
-   release, or container binary. Build reproducibility claims should be read with that in mind.
+Both were closed by PQC-A on 2026-12-04: go.mod declares 1.27.0, CI, release and the container image
+pin 1.27.4, and the developer build is 1.27.3. Every supported build now has crypto/mldsa and SSH
+ML-DSA. The only remaining divergence is between patch releases of the same language version, which
+does not change algorithm availability.
 
-### 2.2 What raising the floor would cost
+### 2.2 What raising the floor cost
 
-Moving go.mod to 1.27 unlocks crypto/mldsa and SSH ML-DSA everywhere, at the price of:
+Moving go.mod to 1.27 unlocked crypto/mldsa and SSH ML-DSA everywhere, at the price of:
 
-- dropping users on 1.26 (the Go release policy supports the two most recent majors, so 1.27 is within
+- dropping users on 1.26 (the Go release policy supports the two most recent majors, so 1.27 was within
   the supported window as of 2026-12);
-- updating three workflow files and the Dockerfile base image in one commit;
+- updating the CI, release and Dockerfile pins in one change;
 - re-validating the FIPS story, because crypto/mldsa is unavailable under the FIPS 140-3 Go module
   v1.0.0 and available under v1.26.0 or later. The repository does not set GOFIPS140 today, so this is
   latent rather than active — but a deployment that turns it on would silently lose ML-DSA.
 
-This is the single highest-leverage change in the whole readiness set, and it is a decision rather than
-an implementation.
+The change was made as an isolated toolchain bump, with golden byte-compatibility tests pinning every
+persisted format and passing under both go1.26.11 and go1.27.4.
 
 ## 3. Per-dependency detail
 
@@ -189,7 +192,7 @@ symmetric and not a PQC target, but the version drift is real — the scripts re
 
 ### 3.11 Container bases
 
-deploy/Dockerfile uses node:24-bookworm, golang:1.26-bookworm and
+deploy/Dockerfile uses node:24-bookworm, golang:1.27.4-bookworm and
 gcr.io/distroless/static-debian12:nonroot, all by tag and none by digest. There is no image build
 attestation and no signing step. Unrelated to PQC, directly relevant to the supply-chain threat.
 
@@ -198,7 +201,7 @@ attestation and no signing step. Unrelated to PQC, directly relevant to the supp
 | Candidate | Blocked on | Blocking component |
 | --- | --- | --- |
 | (a) hybrid TLS and SSH key establishment | nothing in code; documentation and verification only | proxy version, peer support |
-| (b) versioned audit signatures | Go 1.27 floor for crypto/mldsa | go.mod, workflows, Dockerfile |
+| (b) versioned audit signatures | nothing — the Go 1.27 floor was raised on 2026-12-04 | design decision |
 | (c) evidence renewal without rewriting records | nothing — it is a new artefact plus a verifier flag | design decision |
 | (d) crypto policy and key lifecycle | nothing — it is design plus additive format fields | decision |
 | (e) release authenticity | a signature scheme choice; ideally shared with (b) | decision |

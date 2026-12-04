@@ -5,7 +5,7 @@ the pieces separately for development.
 
 ## Prerequisites
 
-- Go 1.26 or newer
+- Go 1.27 or newer
 - Docker (for PostgreSQL, and for the demo's TLS proxy)
 - A modern browser
 
