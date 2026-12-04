@@ -1,0 +1,1 @@
+{"id":"0123456789abcdef0123456789abcdef","owner":"11111111-1111-1111-1111-111111111111","dir":"alice/files","name":"quarterly report \u003cfinal\u003e \u0026 signed.pdf","total":1048576,"offset":65536,"ranges":[{"start":0,"end":65536},{"start":131072,"end":196608}],"created":"2026-10-24T12:00:00Z","touched":"2026-10-24T12:00:01.5Z","length_set":true,"partial":true}

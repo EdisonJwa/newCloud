@@ -1,0 +1,2 @@
+8f18d4d55696b8064f5ba7e1710432858bdf54c6277ae2f31e253f254c95c0c4  newcloud-v1.2.3-linux-amd64
+e3a851f1fa2cdc51abe1e2b9403fe108efeb7547bd9c1878fcbf4750ace837ed  sbom.cdx.json
