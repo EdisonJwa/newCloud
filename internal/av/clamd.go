@@ -11,7 +11,6 @@
 package av
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -160,12 +159,31 @@ func salvage(conn net.Conn, cause error) (Verdict, string, error) {
 }
 
 // readVerdict reads the daemon's one-line answer.
+//
+// The greeting is "zINSTREAM", and clamd's `z` prefix selects a NUL-terminated reply
+// (server-th.c sets term='\0' for that prefix). Tools and fakes often use '\n' anyway, so both
+// terminators end the line; relying on the daemon closing the socket instead would turn a kept-alive
+// session into a stalled read.
 func readVerdict(conn net.Conn) (Verdict, string, error) {
-	line, err := bufio.NewReader(conn).ReadString('\n')
-	if err != nil && line == "" {
-		return "", "", fmt.Errorf("%w: read verdict: %v", ErrScannerUnavailable, err)
+	var line []byte
+	one := make([]byte, 1)
+	for {
+		n, err := conn.Read(one)
+		if n == 1 {
+			if one[0] == 0 || one[0] == '\n' {
+				break
+			}
+			line = append(line, one[0])
+			continue
+		}
+		if err != nil {
+			if len(line) == 0 {
+				return "", "", fmt.Errorf("%w: read verdict: %v", ErrScannerUnavailable, err)
+			}
+			break // EOF after a full answer: accept it and parse below.
+		}
 	}
-	return parseVerdict(line)
+	return parseVerdict(string(line))
 }
 
 // parseVerdict maps clamd's one-line answers onto the two-value verdict. Anything the daemon

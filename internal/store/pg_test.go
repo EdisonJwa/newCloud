@@ -76,6 +76,14 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
+		// REQUIRE_INTEGRATION is the difference between "this machine has no database" and "the
+		// mandatory integration gate was configured but its dependency did not arrive". Without
+		// it, a CI service container that failed to start turns every PostgreSQL test into a
+		// silent skip and the job goes green — the exact false pass CS-02 exists to prevent.
+		if os.Getenv("REQUIRE_INTEGRATION") != "" {
+			t.Fatal("REQUIRE_INTEGRATION is set but TEST_DATABASE_URL is empty: the mandatory " +
+				"PostgreSQL gate would skip. Fix the service container rather than this assertion.")
+		}
 		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL tests")
 	}
 

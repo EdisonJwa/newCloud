@@ -72,6 +72,11 @@ type harness struct {
 	// the tree layout. Tests read it to assert on the BYTES: a leftover after a failed operation can
 	// hold quota while no listing names it.
 	treeRoot string
+	// content and blobs are the stores the server was BUILT with, after any layout override. A
+	// live-integration test runs a real worker against the same object graph the HTTP surface uses;
+	// re-deriving them from the filesystem would exercise a different one.
+	content layout.ContentStore
+	blobs   blob.Store
 }
 
 // rootNode returns the harness account's root directory.
@@ -214,7 +219,7 @@ func newHarnessTuned(t *testing.T, mutate func(*config.Config), tune func(*serve
 
 	h := &harness{t: t, srv: ts, meta: meta, user: user, session: session,
 		mailer: mailer, sessions: sessions, cfg: &cfg, authz: authorizer, uploads: uploads,
-		srvServer: s}
+		srvServer: s, content: deps.Content, blobs: deps.Blobs}
 	h.metrics = deps.Metrics
 	h.blobRoot = blobRoot
 	return h

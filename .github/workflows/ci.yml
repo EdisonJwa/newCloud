@@ -2,8 +2,12 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # Development branches run the same gates as main. A security change that is only
+    # verified after merge is verified too late: the branch is where the integration
+    # evidence has to exist.
+    branches: [main, "security/**", "integration/**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,6 +32,25 @@ jobs:
           --health-retries 10
         ports:
           - 5432:5432
+      # A REAL clamd, not a fake scanner. The content-security lifecycle is only as good as
+      # the INSTREAM conversation with the daemon that will actually judge bytes in
+      # production, and its size-limit, detection and reply-format behaviour cannot be
+      # faithfully simulated by a stub written by the same person who wrote the client.
+      #
+      # StreamMaxLength is deliberately small: it makes the "refuse, do not retry forever"
+      # path reachable with a few megabytes instead of the 100 MiB default.
+      clamav:
+        image: clamav/clamav:1.4
+        env:
+          # Prefix + clamd.conf key. 1M makes the refusal path reachable with a few
+          # megabytes instead of the 100 MiB default.
+          CLAMD_CONF_StreamMaxLength: "1M"
+        # No --health-* override: the image ships its own HEALTHCHECK with a 6 minute
+        # start period, which is how long freshclam may take to fetch the signature
+        # database. Replacing it with a shorter window would fail CI on a slow mirror
+        # and prove nothing about this code.
+        ports:
+          - 3310:3310
     steps:
       - uses: actions/checkout@v4
 
@@ -75,9 +98,15 @@ jobs:
           )
           s3.create_bucket(Bucket="newcloud-test")
           PY
-      - name: test (race, with PostgreSQL)
+      - name: test (race, with PostgreSQL and a real clamd)
         env:
           TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/newcloud?sslmode=disable
+          TEST_CLAMD_ADDR: 127.0.0.1:3310
+          TEST_CLAMD_STREAM_MAX_BYTES: "1048576"
+          # Turns every mandatory integration skip into a failure. Without this, a service
+          # container that failed to start produces a green run in which no PostgreSQL or
+          # ClamAV test executed — the false pass this gate exists to make impossible.
+          REQUIRE_INTEGRATION: "1"
           TEST_S3_ENDPOINT: 127.0.0.1:19000
           TEST_S3_BUCKET: newcloud-test
           TEST_S3_ACCESS_KEY: testkey
@@ -94,6 +123,30 @@ jobs:
         # intermittently while each package passed alone. Within a package, `go test`
         # already serialises unless a test asks for parallel execution.
         run: go test -race -count=1 -p 1 ./...
+
+      - name: mandatory integration tests actually ran
+        # REQUIRE_INTEGRATION makes a skip fail, but a test that is never selected still
+        # reports nothing. This asserts the gate has evidence rather than silence: the
+        # PostgreSQL conformance suite (including the SEC-019 reset case) and the live
+        # daemon detection must appear as PASS, not SKIP, in the log above.
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/newcloud?sslmode=disable
+          TEST_CLAMD_ADDR: 127.0.0.1:3310
+          TEST_CLAMD_STREAM_MAX_BYTES: "1048576"
+          REQUIRE_INTEGRATION: "1"
+        run: |
+          go test -race -count=1 -p 1 -run 'TestPGConformance|TestLiveClamd|TestLiveClamAV' -v \
+            ./internal/store ./internal/av ./internal/server 2>&1 | tee /tmp/integration.log
+          echo "--- evidence ---"
+          grep -E '^--- (PASS|FAIL|SKIP): (TestPGConformance|TestLiveClam)' /tmp/integration.log
+          if grep -qE '^--- SKIP:' /tmp/integration.log; then
+            echo "A mandatory integration test skipped; REQUIRE_INTEGRATION is set." >&2
+            exit 1
+          fi
+          # The cases that prove the runtime gate is real, not merely present.
+          grep -q -- '--- PASS: TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected' /tmp/integration.log
+          grep -q -- '--- PASS: TestLiveClamdDetectsEICAR' /tmp/integration.log
+          grep -q -- '--- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths' /tmp/integration.log
 
       - name: build
         run: |

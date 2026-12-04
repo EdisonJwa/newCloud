@@ -202,6 +202,22 @@ func TestClamdReportsADownDaemonAsUnavailable(t *testing.T) {
 	}
 }
 
+// TestClamdAcceptsTheNULTerminatorItAskedFor: the greeting is "zINSTREAM", and clamd's `z` prefix
+// selects a NUL-terminated reply (upstream server-th.c sets term='\0' for that prefix). Accepting
+// only '\n' works against a daemon that closes the socket but stalls against one that does not.
+func TestClamdAcceptsTheNULTerminatorItAskedFor(t *testing.T) {
+	f := newFakeClamd(t, "stream: OK\x00")
+	c := NewClamd(f.addr(), 2*time.Second)
+
+	verdict, _, err := c.Scan(context.Background(), strings.NewReader("bytes"))
+	if err != nil {
+		t.Fatalf("a NUL-terminated reply failed: %v", err)
+	}
+	if verdict != Clean {
+		t.Fatalf("verdict = %q, want clean", verdict)
+	}
+}
+
 func TestParseVerdictToleratesLineEndings(t *testing.T) {
 	v, _, err := parseVerdict("stream: OK\r\n\x00")
 	if err != nil || v != Clean {
