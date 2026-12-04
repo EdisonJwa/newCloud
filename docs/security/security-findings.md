@@ -356,7 +356,14 @@ An APPROVE in the code-review dimension does not imply any of the others.
 | --- | --- | --- | --- |
 | 1 | **REJECT** | 3 P1, 3 P2 | All fixed and pinned: SEC-012 … SEC-016 |
 | 2 | **REJECT** | 1 P1 (PostgreSQL reset divergence) | Fixed and pinned: SEC-019 |
-| 3 | **APPROVE** | none | No remaining blocking finding |
+| 3 | **APPROVE** | none | Covered the change set up to `b5868d8` |
+| 4 | **REJECT** | 1 P1 (WebDAV still gated then opened by path) | Fixed in `internal/contentgate`; SEC-022 corrected |
+| 5 | **APPROVE** | none | SEC-020, SEC-021, SEC-022 all accepted as they stand |
+
+Round 4 is the reason the process is worth its cost: the first SEC-022 fix covered the server's
+byte routes and left the sync surface — the one desktop clients use — with the same race. A review
+that only re-read the files named in the diff would not have found it; this one traced every read
+path to the gate.
 
 The reviewer was a separate agent working from the source, not from this document, and it was told
 to find blocking defects. Its final verdict also confirmed the pgx `ErrNoRows` reading
