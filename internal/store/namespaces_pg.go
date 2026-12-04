@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -162,6 +163,24 @@ func (t *pgTx) CreateNamespaceDir(ctx context.Context, d NewNamespaceDir) (Names
 // method. The name rule is applied by the caller so CreateNamespace's empty-name root is legal
 // without the public path losing its validation.
 func (t *pgTx) createNamespaceDirRow(ctx context.Context, d NewNamespaceDir) (NamespaceDir, error) {
+	// A trashed parent is not a parent. The composite FK proves the row exists in this namespace,
+	// but it says nothing about trashed_at, so without this check PostgreSQL would accept a child
+	// under a trashed directory while the in-memory backend answers ErrNotFound (found by the
+	// shared suite on the first CI run with a database). FOR SHARE makes the check and the insert
+	// atomic against a concurrent trash: the trash's UPDATE waits for this transaction to finish.
+	if d.ParentID != nil {
+		var one int
+		err := t.tx.QueryRow(ctx,
+			`SELECT 1 FROM namespace_dirs
+			  WHERE namespace_id = $1 AND id = $2 AND trashed_at IS NULL
+			  FOR SHARE`, d.NamespaceID, *d.ParentID).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NamespaceDir{}, ErrNotFound
+		}
+		if err != nil {
+			return NamespaceDir{}, translate(err)
+		}
+	}
 	// No ON CONFLICT: a second live root must FAIL, and the partial unique index is what says so.
 	// A DO NOTHING here would turn the one-root rule into a silent no-op that returns no row, and
 	// callers would then have to distinguish "created nothing" from "the namespace vanished".
