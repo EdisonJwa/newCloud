@@ -773,6 +773,10 @@ func TestIDORTableCoversEveryIdRoute(t *testing.T) {
 		"DELETE /api/mounts/{id}": "the handler passes the actor to mount.Unmount, which answers " +
 			"ErrNotOwner as 404 for another account's mount; the harness leaves the mount service " +
 			"nil, so a cross-account probe here would test the 503 mounts-disabled path instead",
+		"PUT /api/mounts/{id}/host-key": "administrator-only, like the rest of mount management; " +
+			"the handler calls requireAdmin before it reads the id, and " +
+			"TestMountHostKeyRotationIsAdminOnly in mounts_route_test.go proves a non-admin is " +
+			"refused",
 	}
 
 	h := newHarness(t)

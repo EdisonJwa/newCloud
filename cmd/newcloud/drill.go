@@ -77,6 +77,11 @@ var drillTables = []string{
 	// The notification inbox: user data, and the row counts are what prove a restore carried it.
 	// Found by TestDrillCoversEveryTable on the first CI run after the table landed.
 	"notifications",
+	// ADR-0018: content-security verdicts. A restore that lost them would reopen every
+	// quarantined file, because the read gate would find no verdict and (under the default)
+	// block everything — or, worse under `unscanned_access: allow`, serve it. Found by
+	// TestDrillCoversEveryTable on the first CI run after the table landed.
+	"content_scans",
 }
 
 // drillAuditTables are the partitioned audit tables, counted via their parent.

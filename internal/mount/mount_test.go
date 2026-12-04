@@ -39,7 +39,7 @@ func testService(t *testing.T, mutate func(*config.MountsConfig)) (*Service, *st
 	svc := New(meta, cfg, c, nil)
 	// The fake dialer: mounts created in tests use scheme "fake" and share one Fake.
 	fake := external.NewFake()
-	svc.RegisterDial("webdav", func(ctx context.Context, endpoint, root, user, pass string) (external.Storage, error) {
+	svc.RegisterDial("webdav", func(ctx context.Context, opts external.DialOptions) (external.Storage, error) {
 		return fake, nil
 	})
 	t.Cleanup(func() {})
@@ -197,7 +197,7 @@ func TestCreateGuards(t *testing.T) {
 			c.AllowedSchemes = append(c.AllowedSchemes, "webdav")
 		})
 		// A dialer whose endpoint resolves privately: loopback.
-		svc.RegisterDial("webdav", func(ctx context.Context, e, r, u, p string) (external.Storage, error) {
+		svc.RegisterDial("webdav", func(ctx context.Context, opts external.DialOptions) (external.Storage, error) {
 			return external.NewFake(), nil
 		})
 		pleb := meta.AddUser(store.User{Username: "pleb2", Email: "p2@example.test", Role: "user"})
@@ -211,7 +211,7 @@ func TestCreateGuards(t *testing.T) {
 		svc, _, user := testService(t, nil)
 		dead := external.NewFake()
 		dead.Err = external.ErrUnavailable
-		svc.RegisterDial("webdav", func(ctx context.Context, e, r, u, p string) (external.Storage, error) {
+		svc.RegisterDial("webdav", func(ctx context.Context, opts external.DialOptions) (external.Storage, error) {
 			return dead, nil
 		})
 		svc.cfg.AllowedSchemes = append(svc.cfg.AllowedSchemes, "dead")
@@ -274,8 +274,8 @@ func TestStorageDecryptsThroughTheServiceOnly(t *testing.T) {
 	}
 	// The dialer sees the plaintext; nothing else does.
 	var seen string
-	svc.RegisterDial("webdav", func(ctx context.Context, e, r, u, p string) (external.Storage, error) {
-		seen = p
+	svc.RegisterDial("webdav", func(ctx context.Context, opts external.DialOptions) (external.Storage, error) {
+		seen = opts.Password
 		return external.NewFake(), nil
 	})
 	if _, err := svc.Storage(ctx, m); err != nil {

@@ -33,6 +33,13 @@ var (
 	ErrUnreachable = errors.New("mount endpoint did not answer a reachability check")
 	ErrNotOwner    = errors.New("mount belongs to another account")
 	ErrNoCipher    = errors.New("mount credentials cannot be encrypted: no key configured")
+
+	// ErrHostKeyMismatch is a remote presenting a key that is not the pinned one. It is not
+	// retryable: the connection may be an impostor, and an automatic retry is how a downgrade
+	// becomes invisible.
+	ErrHostKeyMismatch = external.ErrHostKeyMismatch
+	// ErrHostKeyRequired is an unpinned SFTP mount under a strict policy.
+	ErrHostKeyRequired = external.ErrHostKeyRequired
 )
 
 // CreateInput is one mount creation request, already authenticated.
@@ -44,6 +51,10 @@ type CreateInput struct {
 	Username string
 	Password string
 	ReadOnly bool
+	// HostKey pins the SSH host key (SFTP) as an OpenSSH SHA256 fingerprint. Empty means
+	// unpinned: the deployment's host-key policy decides whether that is refused or captured
+	// on first use.
+	HostKey string
 	// Verify asks for a reachability check before the rows are written. The route
 	// defaults it on: a mount that is created broken shows up in listings as a folder
 	// that 502s, which is worse than a refusal that names the remote.
@@ -141,9 +152,36 @@ func (s *Service) Create(ctx context.Context, actor store.User, in CreateInput) 
 		return store.Mount{}, ErrNoCipher
 	}
 
+	// The SSH host key policy is decided once, here, and then enforced by every dial the
+	// mount performs. strict is the default: an unpinned SFTP mount is refused rather than
+	// trusted, and the refusal names the fingerprint to pin. tofu exists for the operator who
+	// accepts the first-use risk explicitly; the capture is audited.
+	hostKey := strings.TrimSpace(in.HostKey)
+	if scheme == "sftp" && hostKey == "" && !s.cfg.SFTPTrustOnFirstUse {
+		return store.Mount{}, fmt.Errorf("%w: provide the host_key fingerprint (ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -), or enable mounts.sftp_trust_on_first_use",
+			ErrHostKeyRequired)
+	}
+	if scheme != "sftp" && hostKey != "" {
+		return store.Mount{}, fmt.Errorf("%w: host_key only applies to sftp mounts", ErrBadEndpoint)
+	}
+	opts := external.DialOptions{
+		Endpoint: in.Endpoint, RootPath: strings.Trim(in.RootPath, "/"),
+		Username: in.Username, Password: in.Password, HostKey: hostKey,
+	}
+	var captured string
+	if scheme == "sftp" && hostKey == "" {
+		// TOFU: the callback records what the first connection presented; the pin lands in the
+		// same transaction that creates the mount, so a mount row can never be unpinned after a
+		// verification that saw a key.
+		opts.OnHostKey = func(fp string) error {
+			captured = fp
+			return nil
+		}
+	}
+
 	var storage external.Storage
 	if in.Verify {
-		storage, err = s.dialers[scheme](ctx, in.Endpoint, strings.Trim(in.RootPath, "/"), in.Username, in.Password)
+		storage, err = s.dialers[scheme](ctx, opts)
 		if err != nil {
 			return store.Mount{}, fmt.Errorf("%w: %v", ErrUnreachable, err)
 		}
@@ -180,7 +218,7 @@ func (s *Service) Create(ctx context.Context, actor store.User, in CreateInput) 
 			ID: mountID, NodeID: node.ID, OwnerID: actor.ID, Name: in.Name,
 			Scheme: scheme, Endpoint: in.Endpoint, RootPath: strings.Trim(in.RootPath, "/"),
 			Username: in.Username, SecretEnc: secret, ReadOnly: in.ReadOnly,
-			CreatedBy: actor.ID,
+			CreatedBy: actor.ID, HostKey: hostKeyOr(captured, hostKey),
 		})
 		if nerr != nil {
 			return nerr
@@ -274,9 +312,75 @@ func (s *Service) Storage(ctx context.Context, m store.Mount) (external.Storage,
 			return nil, err
 		}
 	}
+	opts := external.DialOptions{
+		Endpoint: m.Endpoint, RootPath: m.RootPath,
+		Username: m.Username, Password: password, HostKey: m.HostKey,
+	}
+	if strings.EqualFold(m.Scheme, "sftp") && m.HostKey == "" && s.cfg.SFTPTrustOnFirstUse {
+		// A mount created before pinning existed, or created with Verify off under a TOFU
+		// deployment: pin on the first successful dial and say so in the audit chain. The
+		// callback runs before authentication, so a failed login still leaves a pin — which is
+		// correct: the pin is about the HOST, not about the credential.
+		opts.OnHostKey = func(fp string) error {
+			return s.recordHostKey(ctx, m, fp, "mount.host_key.trusted")
+		}
+	}
 	dctx, cancel := context.WithTimeout(ctx, s.Timeout())
 	defer cancel()
-	return dial(dctx, m.Endpoint, m.RootPath, m.Username, password)
+	return dial(dctx, opts)
+}
+
+// RotateHostKey replaces a mount's pinned fingerprint. Administrator-only at the HTTP layer,
+// audited here so the record exists regardless of which surface called it. It does not test the
+// connection: rotation is a statement about the remote, and the next dial verifies it.
+func (s *Service) RotateHostKey(ctx context.Context, actor store.User, m store.Mount, fingerprint, reason string) error {
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		return fmt.Errorf("%w: a rotation needs the new fingerprint", ErrHostKeyRequired)
+	}
+	if !strings.EqualFold(m.Scheme, "sftp") {
+		return fmt.Errorf("%w: host keys only apply to sftp mounts", ErrBadEndpoint)
+	}
+	return s.meta.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		if err := tx.SetMountHostKey(ctx, m.ID, fingerprint); err != nil {
+			return err
+		}
+		return tx.Audit(ctx, store.AuditEntry{
+			ActorKind: "user", ActorUserID: &actor.ID, ActorEmail: actor.Email,
+			Action: "mount.host_key.rotate", TargetKind: "mount", TargetID: m.ID.String(),
+			Result: "ok",
+			Metadata: map[string]any{
+				"name": m.Name, "old_fingerprint": m.HostKey,
+				"new_fingerprint": fingerprint, "reason": reason,
+			},
+		})
+	})
+}
+
+// recordHostKey persists a first-use capture and audits it. Failure is returned to the caller
+// because a dial that cannot record its trust decision must not proceed on an unpinned basis.
+func (s *Service) recordHostKey(ctx context.Context, m store.Mount, fingerprint, action string) error {
+	return s.meta.WithTx(context.WithoutCancel(ctx), func(ctx context.Context, tx store.Tx) error {
+		if err := tx.SetMountHostKey(ctx, m.ID, fingerprint); err != nil {
+			return err
+		}
+		return tx.Audit(ctx, store.AuditEntry{
+			ActorKind: "system", Action: action, TargetKind: "mount", TargetID: m.ID.String(),
+			Result: "ok",
+			Metadata: map[string]any{
+				"name": m.Name, "endpoint": m.Endpoint, "fingerprint": fingerprint,
+			},
+		})
+	})
+}
+
+// hostKeyOr prefers the captured fingerprint over the request's (the request's is empty when a
+// capture happened; a non-empty pin means no capture was needed).
+func hostKeyOr(captured, pinned string) string {
+	if pinned != "" {
+		return pinned
+	}
+	return captured
 }
 
 // RecordHealth writes a reachability outcome. Failure to record is logged, not returned:

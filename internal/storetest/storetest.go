@@ -1527,6 +1527,35 @@ func Run(t *testing.T, factory Factory, opts Options) {
 			t.Fatalf("health did not persist: %+v", after)
 		}
 
+		// The host-key pin is security state, so it must persist across transactions and reach
+		// every read path that returns a Mount.
+		const pinned = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			return tx.SetMountHostKey(ctx, theirs.ID, pinned)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var pinnedBack store.Mount
+		_ = s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			var err error
+			pinnedBack, err = tx.MountByID(ctx, theirs.ID)
+			return err
+		})
+		if pinnedBack.HostKey != pinned {
+			t.Fatalf("host key after set = %q, want %q", pinnedBack.HostKey, pinned)
+		}
+		// A mount that does not exist is ErrNotFound, not a silent success: a rotation that
+		// "succeeded" against no row would leave an operator believing a pin changed.
+		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			err := tx.SetMountHostKey(ctx, uuid.New(), pinned)
+			if !errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("set host key on a missing mount = %v, want ErrNotFound", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
 		// DeleteMount refuses a mount point that grew children, then removes both rows.
 		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
 			_, err := tx.CreateDir(ctx, store.NewNode{OwnerID: other.ID, ParentID: theirs.NodeID, Name: "stray"})

@@ -145,7 +145,7 @@ func TestWebDAVProviderAgainstTheRealHandler(t *testing.T) {
 	ts, username, secret := webdavServer(t)
 	ctx := context.Background()
 
-	storage, err := external.DialWebDAV(ctx, ts.URL+"/dav/"+username, "", username, secret)
+	storage, err := external.DialWebDAV(ctx, external.DialOptions{Endpoint: ts.URL + "/dav/" + username, Username: username, Password: secret})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestWebDAVProviderAgainstTheRealHandler(t *testing.T) {
 
 func TestWebDAVProviderMapsBadCredentials(t *testing.T) {
 	ts, username, _ := webdavServer(t)
-	storage, err := external.DialWebDAV(context.Background(), ts.URL+"/dav/"+username, "", username, "wrong-password")
+	storage, err := external.DialWebDAV(context.Background(), external.DialOptions{Endpoint: ts.URL + "/dav/" + username, Username: username, Password: "wrong-password"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestWebDAVProviderMapsBadCredentials(t *testing.T) {
 }
 
 func TestWebDAVProviderRefusesUnreachable(t *testing.T) {
-	storage, err := external.DialWebDAV(context.Background(), "http://127.0.0.1:1/nothing", "", "", "")
+	storage, err := external.DialWebDAV(context.Background(), external.DialOptions{Endpoint: "http://127.0.0.1:1/nothing", Username: "", Password: ""})
 	if err != nil {
 		t.Fatal(err)
 	}

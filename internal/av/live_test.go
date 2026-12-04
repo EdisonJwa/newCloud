@@ -67,12 +67,18 @@ func TestLiveClamdDetectsEICAR(t *testing.T) {
 	t.Logf("real clamd signature: %s", sig)
 }
 
-// TestLiveClamdDetectsEICARInsideABinaryStream: the detection must survive chunk boundaries and
-// content that is not text.
-func TestLiveClamdDetectsEICARInsideABinaryStream(t *testing.T) {
+// TestLiveClamdDetectsEICARInALargeBinaryStream: a detection must survive a stream that spans
+// many chunks and is not text.
+//
+// EICAR is at the START here on purpose. ClamAV's built-in Eicartest signature is anchored at
+// offset 0 (the database entry is target 0, offset 0), so a copy embedded after padding is a
+// "clean" answer from a correctly working daemon — asserting otherwise would test a property the
+// scanner does not have. What this covers is INSTREAM for a binary body much larger than one
+// 32 KiB chunk: framing, terminator, and reply parsing.
+func TestLiveClamdDetectsEICARInALargeBinaryStream(t *testing.T) {
 	c := NewClamd(liveClamdAddr(t), 30*time.Second)
-	prefix := strings.Repeat("\x00\x01\x02binary padding", 3000) // ~60 KiB, crosses a 32 KiB chunk
-	stream := prefix + eicar + strings.Repeat("\xfe", 1000)
+	// ~100 KiB of non-text bytes after the payload, so the scan crosses several chunks.
+	stream := eicar + strings.Repeat("\x00\x01\x02\xfe\xffbinary padding", 4000)
 
 	verdict, sig, err := c.Scan(context.Background(), strings.NewReader(stream))
 	if err != nil {

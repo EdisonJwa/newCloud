@@ -94,7 +94,8 @@ func TestPGMigration0027UpgradesWithExistingData(t *testing.T) {
 	if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
 		sh, cerr := tx.CreateShare(ctx, store.Share{
 			NodeID: file.ID, OwnerID: owner, Kind: store.ShareLink,
-			TokenHash: []byte("a-token-hash-that-survives-the-upgrade"),
+			TokenHash:   []byte("a-token-hash-that-survives-the-upgrade"),
+			Permissions: []string{"read"},
 		})
 		shareID = sh.ID
 		return cerr
@@ -419,7 +420,7 @@ func TestPGAuditFailureRollsBackThePublishAndItsScan(t *testing.T) {
 	// The root is created as the owner: EnsureRoot audits, and this role cannot.
 	var rootID uuid.UUID
 	if err := owner.QueryRow(ctx,
-		`INSERT INTO nodes (owner_id, name, kind) VALUES ($1, '', 'dir') RETURNING id`,
+		`INSERT INTO nodes (owner_id, name, name_key, kind) VALUES ($1, '', '', 'dir') RETURNING id`,
 		ownerID).Scan(&rootID); err != nil {
 		t.Fatalf("root: %v", err)
 	}

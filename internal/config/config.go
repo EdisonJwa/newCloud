@@ -516,6 +516,12 @@ type MountsConfig struct {
 	// today. An operator can narrow it; widening it to "smb" changes nothing until an SMB
 	// provider exists (the dial refuses with a clear error rather than 500ing).
 	AllowedSchemes []string `yaml:"allowed_schemes"`
+	// SFTPTrustOnFirstUse accepts an unpinned SFTP host key on first connection, records it,
+	// and audits the decision. Off by default: an unknown host is refused, because a mount
+	// credential sent to an unverified host is the impersonation this pin exists to stop.
+	// Turning it on is an explicit statement that the first connection happens over a network
+	// the operator trusts.
+	SFTPTrustOnFirstUse bool `yaml:"sftp_trust_on_first_use"`
 }
 
 // DefaultMountSchemes are the schemes a provider exists for out of the box (ADR-0014).

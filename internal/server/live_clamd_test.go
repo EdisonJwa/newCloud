@@ -12,6 +12,7 @@ package server_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"io"
 	"log/slog"
 	"net/http"
@@ -94,15 +95,34 @@ func TestLiveClamAVQuarantinesEICARAcrossTheWritePaths(t *testing.T) {
 
 	drain(t, w)
 
-	// After the real daemon named the signature, the content is quarantined everywhere.
+	// After the real daemon named the signature the node is in the trash, so the path no longer
+	// resolves: 404 is the quarantine. What must NOT happen is a 200 with the bytes.
 	resp = h.do(http.MethodGet, "/api/files/download?path=eicar-rest.txt", nil, nil)
 	body := readBody(resp)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("download after detection = %d (%s), want 409", resp.StatusCode, body)
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("download after detection served the bytes: %d", resp.StatusCode)
 	}
 	if strings.Contains(body, "EICAR") || strings.Contains(body, "Eicar") {
 		t.Fatalf("the refusal names the signature: %s", body)
+	}
+	// The verdict is the durable part: it follows the hash even though the node moved. This is
+	// what blocks a deduplicated copy, a version, or a restore from the trash.
+	sum := sha256.Sum256([]byte(eicarText))
+	if err := h.meta.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		rec, rerr := tx.BlobScan(ctx, sum)
+		if rerr != nil {
+			return rerr
+		}
+		if rec.State != store.ScanInfected {
+			t.Fatalf("verdict after the real daemon named a signature = %q, want infected", rec.State)
+		}
+		if rec.Signature == "" {
+			t.Fatal("the persisted verdict names no signature")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// The owner was told, without the signature.
@@ -155,15 +175,8 @@ func TestLiveClamAVPassesCleanContent(t *testing.T) {
 func TestLiveClamAVQuarantinesThroughWebDAV(t *testing.T) {
 	h, w := liveClamd(t)
 
-	req, err := http.NewRequest("PUT", h.srv.URL+"/dav/alice/eicar-dav.txt", strings.NewReader(eicarText))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.AddCookie(&http.Cookie{Name: "__Host-wc_session", Value: h.session})
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	secret := h.appPassword(t)
+	resp := h.davRequestAs(t, secret, "PUT", "eicar-dav.txt", strings.NewReader(eicarText))
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("WebDAV PUT: %d", resp.StatusCode)
@@ -171,18 +184,12 @@ func TestLiveClamAVQuarantinesThroughWebDAV(t *testing.T) {
 
 	drain(t, w)
 
-	req, err = http.NewRequest(http.MethodGet, h.srv.URL+"/dav/alice/eicar-dav.txt", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.AddCookie(&http.Cookie{Name: "__Host-wc_session", Value: h.session})
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 409 (infected, still resolvable through the trash-inclusive DAV path) or 404 (gone) both
+	// mean the bytes were not served; 200 would be the failure.
+	resp = h.davRequestAs(t, secret, http.MethodGet, "eicar-dav.txt", nil)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("WebDAV GET after detection = %d, want 409", resp.StatusCode)
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("WebDAV GET after detection = 200, want a refusal")
 	}
 }
 

@@ -100,6 +100,15 @@ func (t *memTx) DeleteMount(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+func (t *memTx) SetMountHostKey(ctx context.Context, id uuid.UUID, fingerprint string) error {
+	m, ok := t.m.mounts[id]
+	if !ok {
+		return ErrNotFound
+	}
+	m.HostKey = fingerprint
+	return nil
+}
+
 func (t *memTx) SetMountHealth(ctx context.Context, id uuid.UUID, status, detail string, at time.Time) error {
 	m, ok := t.m.mounts[id]
 	if !ok {

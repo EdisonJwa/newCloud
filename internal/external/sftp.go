@@ -12,6 +12,7 @@ package external
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -210,23 +211,63 @@ func decodeAttrs(r *pktReader) sftpFileAttrs {
 
 // SFTP is a Storage over an SSH/SFTP server.
 type SFTP struct {
-	addr string // host:port
-	user string
-	pass string
-	root string
+	addr      string // host:port
+	user      string
+	pass      string
+	root      string
+	hostKey   string
+	onHostKey func(string) error
 }
 
 // DialSFTP builds the provider. endpoint is sftp://host[:port].
-func DialSFTP(ctx context.Context, endpoint, rootPath, username, password string) (Storage, error) {
-	rest, ok := strings.CutPrefix(endpoint, "sftp://")
+//
+// The SSH host key is authenticated before the password is sent, and that order is the point:
+// key exchange without server authentication protects the channel to an unverified party, which
+// is how an impostor collects a mount credential. opts.HostKey pins the fingerprint;
+// opts.OnHostKey accepts (and records) the key a first connection presents; neither means the
+// mount is refused rather than silently trusted.
+func DialSFTP(ctx context.Context, opts DialOptions) (Storage, error) {
+	rest, ok := strings.CutPrefix(opts.Endpoint, "sftp://")
 	if !ok {
-		return nil, fmt.Errorf("external: sftp endpoint must be sftp://host[:port], got %q", endpoint)
+		return nil, fmt.Errorf("external: sftp endpoint must be sftp://host[:port], got %q", opts.Endpoint)
 	}
 	addr := rest
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		addr = net.JoinHostPort(addr, "22")
 	}
-	return &SFTP{addr: addr, user: username, pass: password, root: strings.Trim(rootPath, "/")}, nil
+	return &SFTP{
+		addr: addr, user: opts.Username, pass: opts.Password,
+		root:    strings.Trim(opts.RootPath, "/"),
+		hostKey: opts.HostKey, onHostKey: opts.OnHostKey,
+	}, nil
+}
+
+// hostKeyCallback turns the mount's policy into an ssh.HostKeyCallback.
+//
+// The comparison is constant-time over the SHA-256 fingerprint and covers the algorithm name, so
+// a remote presenting the same key material under a different algorithm is a mismatch, not a
+// match. A mismatch is never retried: the caller marks the mount unreachable and the operator has
+// to decide, because an automatic retry is how a downgrade becomes invisible.
+func (s *SFTP) hostKeyCallback() (ssh.HostKeyCallback, error) {
+	switch {
+	case s.hostKey != "":
+		want := s.hostKey
+		return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			got := ssh.FingerprintSHA256(key)
+			if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+				return fmt.Errorf("%w: %s presented %s, pinned %s",
+					ErrHostKeyMismatch, hostname, got, want)
+			}
+			return nil
+		}, nil
+	case s.onHostKey != nil:
+		return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			return s.onHostKey(ssh.FingerprintSHA256(key))
+		}, nil
+	default:
+		return nil, fmt.Errorf("%w: pin it with its SHA256 fingerprint, or enable the "+
+			"trust-on-first-use policy for this deployment", ErrHostKeyRequired)
+	}
 }
 
 // session is one SSH connection with an SFTP channel open on it.
@@ -239,10 +280,14 @@ type sftpSession struct {
 }
 
 func (s *SFTP) dial(ctx context.Context) (*sftpSession, error) {
+	callback, err := s.hostKeyCallback()
+	if err != nil {
+		return nil, err
+	}
 	cfg := ssh.ClientConfig{
 		User:            s.user,
 		Auth:            []ssh.AuthMethod{ssh.Password(s.pass)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // mounts trust the network they were pointed at; recording the key at create is future work (ADR-0014 consequences)
+		HostKeyCallback: callback,
 		Timeout:         15 * time.Second,
 	}
 	deadline, has := ctx.Deadline()
@@ -259,7 +304,10 @@ func (s *SFTP) dial(ctx context.Context) (*sftpSession, error) {
 	sshConn, chans, reqs, err := ssh.NewClientConn(netConn, s.addr, &cfg)
 	if err != nil {
 		netConn.Close()
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		// Two %w verbs: the caller needs ErrUnavailable for the 502 mapping AND the inner cause,
+		// because a host-key mismatch must stay distinguishable from an unreachable host — one is
+		// a retry, the other is an incident.
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	client := ssh.NewClient(sshConn, chans, reqs)
 	sess, err := client.NewSession()

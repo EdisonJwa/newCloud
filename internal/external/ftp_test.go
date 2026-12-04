@@ -397,7 +397,7 @@ func TestFTPProviderAgainstTheTestServer(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	storage, err := external.DialFTP(ctx, "ftp://"+srv.addr(), "", "user", "pass")
+	storage, err := external.DialFTP(ctx, external.DialOptions{Endpoint: "ftp://" + srv.addr(), Username: "user", Password: "pass"})
 	if err != nil {
 		t.Fatal(err)
 	}

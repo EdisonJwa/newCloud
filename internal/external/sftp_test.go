@@ -33,6 +33,8 @@ type sftpServer struct {
 	ln net.Listener
 	mu sync.Mutex
 	fs map[string]*sftpNode // clean absolute path; "/" = root
+	// fingerprint is the presented host key, so a test can pin it (or deliberately not).
+	fingerprint string
 }
 
 func startSFTPServer(t *testing.T) *sftpServer {
@@ -59,7 +61,8 @@ func startSFTPServer(t *testing.T) *sftpServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &sftpServer{t: t, ln: ln, fs: map[string]*sftpNode{"/": {isDir: true}}}
+	s := &sftpServer{t: t, ln: ln, fs: map[string]*sftpNode{"/": {isDir: true}},
+		fingerprint: ssh.FingerprintSHA256(signer.PublicKey())}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -464,7 +467,10 @@ func TestSFTPProviderAgainstTheLoopbackServer(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	storage, err := DialSFTP(ctx, "sftp://"+srv.ln.Addr().String(), "", "svc", "opensesame")
+	storage, err := DialSFTP(ctx, DialOptions{
+		Endpoint: "sftp://" + srv.ln.Addr().String(), Username: "svc", Password: "opensesame",
+		HostKey: srv.fingerprint,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,4 +543,100 @@ func TestSFTPProviderAgainstTheLoopbackServer(t *testing.T) {
 	if srv.exists("/deep") {
 		t.Fatal("the tree survived the recursive delete")
 	}
+}
+
+// TestSFTPRefusesAMismatchedHostKey is the regression for the P0 finding: the client used
+// ssh.InsecureIgnoreHostKey(), so any host that answered on the address received the mount's
+// credential and served arbitrary bytes. A pin that does not match must stop the connection
+// before authentication.
+func TestSFTPRefusesAMismatchedHostKey(t *testing.T) {
+	srv := startSFTPServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// A syntactically valid fingerprint for a DIFFERENT key: what an impostor presents.
+	other := ssh.FingerprintSHA256(mustHostKey(t))
+
+	storage, err := DialSFTP(ctx, DialOptions{
+		Endpoint: "sftp://" + srv.ln.Addr().String(), Username: "svc", Password: "opensesame",
+		HostKey: other,
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	// The handshake happens on first use, which is where the pin is checked.
+	err = storage.Ping(ctx)
+	if err == nil {
+		t.Fatal("a mismatched host key was accepted")
+	}
+	if !errors.Is(err, ErrHostKeyMismatch) {
+		t.Fatalf("mismatch error = %v, want ErrHostKeyMismatch", err)
+	}
+}
+
+// TestSFTPRefusesAnUnpinnedMount: with no pin and no TOFU callback, the mount is refused rather
+// than silently trusted. That is the secure default.
+func TestSFTPRefusesAnUnpinnedMount(t *testing.T) {
+	srv := startSFTPServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	storage, err := DialSFTP(ctx, DialOptions{
+		Endpoint: "sftp://" + srv.ln.Addr().String(), Username: "svc", Password: "opensesame",
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if err := storage.Ping(ctx); !errors.Is(err, ErrHostKeyRequired) {
+		t.Fatalf("unpinned mount = %v, want ErrHostKeyRequired", err)
+	}
+}
+
+// TestSFTPTrustOnFirstUseCapturesTheKey: the explicit opt-in records what the host presented, and
+// a later dial with that pin verifies instead of recapturing.
+func TestSFTPTrustOnFirstUseCapturesTheKey(t *testing.T) {
+	srv := startSFTPServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var captured string
+	storage, err := DialSFTP(ctx, DialOptions{
+		Endpoint: "sftp://" + srv.ln.Addr().String(), Username: "svc", Password: "opensesame",
+		OnHostKey: func(fp string) error { captured = fp; return nil },
+	})
+	if err != nil {
+		t.Fatalf("first use: %v", err)
+	}
+	if err := storage.Ping(ctx); err != nil {
+		t.Fatalf("ping after capture: %v", err)
+	}
+	if captured != srv.fingerprint {
+		t.Fatalf("captured %q, want %q", captured, srv.fingerprint)
+	}
+
+	// The captured pin is what a persisted mount would carry; it must verify.
+	second, err := DialSFTP(ctx, DialOptions{
+		Endpoint: "sftp://" + srv.ln.Addr().String(), Username: "svc", Password: "opensesame",
+		HostKey: captured,
+	})
+	if err != nil {
+		t.Fatalf("dial with the captured pin: %v", err)
+	}
+	if err := second.Ping(ctx); err != nil {
+		t.Fatalf("ping with the captured pin: %v", err)
+	}
+}
+
+// mustHostKey returns a fresh public key, for a fingerprint that is valid but not the server's.
+func mustHostKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer.PublicKey()
 }

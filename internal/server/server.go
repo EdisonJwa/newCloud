@@ -476,6 +476,7 @@ func (s *Server) Handler() http.Handler {
 			r.Route("/mounts", func(r chi.Router) {
 				r.Get("/", s.handleMountList)
 				r.Post("/", s.handleMountCreate)
+				r.Put("/{id}/host-key", s.handleMountRotateHostKey)
 				r.Delete("/{id}", s.handleMountDelete)
 			})
 

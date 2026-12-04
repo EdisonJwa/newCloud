@@ -285,6 +285,13 @@ mounts:
   max_file_bytes: 0
   # Schemes a mount may use. SMB has no provider in this build and is refused at creation.
   allowed_schemes: [webdav, ftp, sftp]
+  # SFTP authenticates the HOST, not just the channel. The default is strict: a mount must
+  # name the remote's host key as an OpenSSH SHA256 fingerprint at creation, and a remote
+  # that presents a different one is refused (409) rather than retried. Get it with:
+  #   ssh-keyscan -t ed25519 host | ssh-keygen -lf -
+  # Set this true only if you accept the first connection's key on trust: it is recorded
+  # and audited (mount.host_key.trusted), and every later mismatch still fails.
+  sftp_trust_on_first_use: false
 
 audit:
   retention_days: 365

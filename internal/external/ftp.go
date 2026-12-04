@@ -33,8 +33,8 @@ type FTP struct {
 }
 
 // DialFTP builds the provider. endpoint is ftp://host:port or ftps://host:port.
-func DialFTP(ctx context.Context, endpoint, rootPath, username, password string) (Storage, error) {
-	u, err := parseHostPort(endpoint, "ftp", "ftps")
+func DialFTP(ctx context.Context, opts DialOptions) (Storage, error) {
+	u, err := parseHostPort(opts.Endpoint, "ftp", "ftps")
 	if err != nil {
 		return nil, err
 	}
@@ -45,8 +45,8 @@ func DialFTP(ctx context.Context, endpoint, rootPath, username, password string)
 		addr = net.JoinHostPort(u.host, u.port)
 	}
 	return &FTP{
-		addr: addr, user: username, pass: password,
-		tls: u.scheme == "ftps", root: strings.Trim(rootPath, "/"),
+		addr: addr, user: opts.Username, pass: opts.Password,
+		tls: u.scheme == "ftps", root: strings.Trim(opts.RootPath, "/"),
 	}, nil
 }
 

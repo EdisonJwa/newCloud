@@ -33,21 +33,21 @@ type WebDAV struct {
 
 // DialWebDAV builds the provider. endpoint is the collection URL (the server's DAV root
 // plus any prefix); rootPath narrows the mounted subtree below it and may be empty.
-func DialWebDAV(ctx context.Context, endpoint, rootPath, username, password string) (Storage, error) {
-	u, err := url.Parse(strings.TrimRight(endpoint, "/"))
+func DialWebDAV(ctx context.Context, opts DialOptions) (Storage, error) {
+	u, err := url.Parse(strings.TrimRight(opts.Endpoint, "/"))
 	if err != nil {
 		return nil, fmt.Errorf("webdav: bad endpoint: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("webdav: endpoint must be http(s), got %q", u.Scheme)
 	}
-	if r := strings.Trim(rootPath, "/"); r != "" {
+	if r := strings.Trim(opts.RootPath, "/"); r != "" {
 		u.Path = path.Join(u.Path, r)
 	}
 	return &WebDAV{
 		base:   u,
-		user:   username,
-		pass:   password,
+		user:   opts.Username,
+		pass:   opts.Password,
 		client: &http.Client{}, // per-request contexts bound every call
 	}, nil
 }

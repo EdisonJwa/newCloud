@@ -580,6 +580,11 @@ type Tx interface {
 	// advisory — a stale "ok" must never authorize anything — but it is what the mount
 	// list shows an operator instead of making them probe by hand.
 	SetMountHealth(ctx context.Context, id uuid.UUID, status, detail string, at time.Time) error
+	// SetMountHostKey records the pinned SSH host key fingerprint. Two callers: mount
+	// creation under trust-on-first-use (the key the first connection presented) and an
+	// administrator rotating the pin after a legitimate remote key change. Both audit
+	// the decision at their own layer.
+	SetMountHostKey(ctx context.Context, id uuid.UUID, fingerprint string) error
 }
 
 // NewNode is the input for creating a directory.
@@ -705,6 +710,10 @@ type NewMount struct {
 	SecretEnc []byte
 	ReadOnly  bool
 	CreatedBy uuid.UUID
+	// HostKey is the pinned SSH host key as an OpenSSH "SHA256:..." fingerprint, for schemes
+	// that authenticate the far end (SFTP). Empty means unpinned; the mount policy decides
+	// whether that is refused or captured on first use.
+	HostKey string
 }
 
 // Mount is one recorded external mount. It is a pointer, not a copy (ADR-0014): the node is

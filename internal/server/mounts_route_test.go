@@ -50,7 +50,7 @@ func mountHarness(t *testing.T, mutate func(*config.MountsConfig)) (*harness, *e
 		fake.AddDir("docs")
 		fake.AddFile("docs/readme.txt", []byte("from the remote"), time.Now())
 		svc := mount.New(d.Meta, d.Config.Mounts, c, nil)
-		svc.RegisterDial("webdav", func(ctx context.Context, endpoint, root, user, pass string) (external.Storage, error) {
+		svc.RegisterDial("webdav", func(ctx context.Context, opts external.DialOptions) (external.Storage, error) {
 			return fake, nil
 		})
 		d.Mounts = svc
@@ -457,5 +457,60 @@ func TestMountRoutesAnswer503WhenUnwired(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("mount list unwired: %d, want 503", resp.StatusCode)
+	}
+}
+
+// TestMountHostKeyRotationIsAdminOnly and the refusal of an unpinned SFTP mount are the P0
+// regressions: the SSH client used to accept any host key, so a mount credential went to whatever
+// answered on the address.
+func TestMountHostKeyRotationIsAdminOnly(t *testing.T) {
+	h, _, m := mountHarness(t, nil)
+
+	// The harness user is an ordinary account, so the route must refuse before reading the body.
+	resp := h.do(http.MethodPut, "/api/mounts/"+m.ID.String()+"/host-key",
+		jsonBody(t, map[string]any{
+			"host_key": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			"reason":   "test",
+		}), jsonCT())
+	body := readAll(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-admin rotation = %d (%s), want a refusal", resp.StatusCode, body)
+	}
+}
+
+func TestSFTPMountWithoutAHostKeyIsRefused(t *testing.T) {
+	h := newHarnessTuned(t, func(c *config.Config) {
+		c.Mounts = config.MountsConfig{
+			Enabled: true, SecretFile: "test", TimeoutSec: 5, MaxListEntries: 100,
+			AllowedSchemes: []string{"sftp"}, AllowUserMounts: true,
+			DenyPrivateAddresses: false,
+		}
+	}, func(d *server.Deps) {
+		c, err := mount.NewCipher(bytes.Repeat([]byte{4}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := mount.New(d.Meta, d.Config.Mounts, c, nil)
+		svc.RegisterDial("sftp", func(ctx context.Context, opts external.DialOptions) (external.Storage, error) {
+			// A dialer that would happily connect: the refusal must come from policy, not from
+			// the fake failing.
+			return external.NewFake(), nil
+		})
+		d.Mounts = svc
+	})
+
+	body, _ := json.Marshal(map[string]any{
+		"name": "nopin", "scheme": "sftp", "endpoint": "sftp://remote.example.test:22",
+		"username": "svc", "password": "opensesame", "verify": false,
+	})
+	resp := h.do(http.MethodPost, "/api/mounts", bytes.NewReader(body), jsonCT())
+	out := readAll(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("unpinned sftp mount = %d (%s), want 422", resp.StatusCode, out)
+	}
+	if !strings.Contains(out, "host_key") {
+		t.Fatalf("the refusal does not name what to provide: %s", out)
 	}
 }

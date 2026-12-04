@@ -78,6 +78,31 @@ type Storage interface {
 	Ping(ctx context.Context) error
 }
 
-// DialFunc builds a Storage for one mount. The mount service owns credential decryption
-// and the scheme allowlist; a DialFunc receives plaintext and decides nothing about policy.
-type DialFunc func(ctx context.Context, endpoint, rootPath, username, password string) (Storage, error)
+// DialOptions is everything a provider may need to open one mount. It is a struct rather than a
+// parameter list so adding an authentication input (the SSH host key pin) does not silently leave
+// every provider's call site with a stale positional argument.
+type DialOptions struct {
+	Endpoint string
+	RootPath string
+	Username string
+	Password string
+	// HostKey is the pinned SSH host key as an OpenSSH "SHA256:..." fingerprint. Empty means
+	// unpinned; OnHostKey decides whether that is acceptable.
+	HostKey string
+	// OnHostKey is called with the fingerprint the remote presented when the mount has no pin.
+	// Non-nil means the deployment opted into trust-on-first-use: the callback persists the pin
+	// and audits the decision. Nil means an unpinned remote is refused.
+	OnHostKey func(fingerprint string) error
+}
+
+// DialFunc builds a Storage for one mount. The mount service owns credential decryption, the
+// scheme allowlist, and the host-key policy; a DialFunc carries the decision out and decides
+// nothing about policy itself.
+type DialFunc func(ctx context.Context, opts DialOptions) (Storage, error)
+
+// ErrHostKeyMismatch reports a remote whose host key is not the pinned one. It is its own error
+// because the correct response is not a retry: the connection may be an impostor.
+var ErrHostKeyMismatch = errors.New("external: remote host key does not match the pinned fingerprint")
+
+// ErrHostKeyRequired reports a mount that has no pinned host key under a strict policy.
+var ErrHostKeyRequired = errors.New("external: this mount has no pinned SSH host key")

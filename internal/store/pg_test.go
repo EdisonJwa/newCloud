@@ -45,6 +45,11 @@ func TestPGConformance(t *testing.T) {
 		if _, err := pool.Exec(context.Background(), `DELETE FROM notifications`); err != nil {
 			t.Fatalf("clear notifications: %v", err)
 		}
+		// Content verdicts are global by hash, like jobs: one subtest's clean row made the next
+		// subtest's counts assertion fail (found in CI, 2026-12-04).
+		if _, err := pool.Exec(context.Background(), `DELETE FROM content_scans`); err != nil {
+			t.Fatalf("clear content_scans: %v", err)
+		}
 		// Groups are global, like jobs, and the conformance suite creates several
 		// across subtests. Without this the Groups ordering case sees rows from an
 		// earlier subtest and reports "5 groups, want 2" — a test-isolation failure,
