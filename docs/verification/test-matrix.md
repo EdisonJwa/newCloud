@@ -14,7 +14,7 @@ Anything that needs them is marked UNVERIFIED and remains an acceptance blocker.
 | `go vet ./...` | PASS at baseline; final run below |
 | `go test ./internal/store ./internal/storetest ./internal/worker ./internal/av` | PASS (436 tests at the intermediate checkpoint) |
 | `go test ./internal/config ./internal/server ./internal/dav` | PASS (865 tests at the intermediate checkpoint) |
-| `go test ./... -count=1` | **PASS — 1,856 tests in 55 packages** (final, after the reviewer's findings were fixed) |
+| `go test ./... -count=1` | **PASS — 1,870 tests in 56 packages** (final, after the reviewer's findings were fixed) |
 | `go test -race ./internal/av ./internal/worker ./internal/store ./internal/dav -count=1` | PASS — 684 tests |
 | `go test -race ./internal/server -count=1` | PASS — 555 tests |
 | `go vet ./...` | PASS (final) |
@@ -104,13 +104,13 @@ another.
 | --- | --- | --- |
 | Implementation | COMPLETE for SEC-001…022, CS-02 gate, SFTP pinning | source + tests in this tree |
 | Code review | APPROVED (round 3) | independent reviewer, no blocking findings |
-| Runtime verification | **VERIFIED for the paths CS-02 lists** | CI run 47265235367: PostgreSQL 17 + clamav/clamav:1.4, `REQUIRE_INTEGRATION=1`, zero SKIP |
+| Runtime verification | **VERIFIED for the paths CS-02 lists** | CI run 47270029745: PostgreSQL 17 + clamav/clamav:1.4, `REQUIRE_INTEGRATION=1`, zero SKIP |
 | Integration acceptance | **PENDING** | no real desktop/mobile client run; CS-14 owns it |
 | Production readiness | **NO-GO** | see below |
 
-### CI evidence (run 47265235367, branch `security/phase-0-content-security`)
+### CI evidence (run 47270029745, HEAD `e8b5f06`, branch `security/phase-0-content-security`)
 
-`https://github.com/EdisonJwa/newCloud/actions/runs/47265235367` — all jobs green (`test`,
+`https://github.com/EdisonJwa/newCloud/actions/runs/47270029745` — all jobs green (`test`,
 `windows`, `web`, `vulncheck`, `migration-syntax`).
 
 Executed against real services, quoted verbatim from the `test` job log:
