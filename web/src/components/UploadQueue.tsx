@@ -23,12 +23,18 @@ import { Icon } from "../ui";
 import { useI18n } from "../i18n";
 import { isActive, isFinished, type QueueItem, type QueuePhase } from "../upload-queue";
 
-/** phaseTone maps a phase to the tone the status dot uses. */
-function phaseTone(phase: QueuePhase): "accent" | "success" | "warning" | "danger" | "muted" {
+/**
+ * phaseTone maps a phase to the status-dot modifier.
+ *
+ * An empty string is the dot's own neutral colour: there is no `--muted` modifier, and asking for a
+ * class that does not exist would render the default silently, which is how a "failed" row would end
+ * up looking neutral.
+ */
+function phaseTone(phase: QueuePhase): "" | "accent" | "success" | "warning" | "danger" {
   if (phase === "done") return "success";
   if (phase === "awaiting_scan" || phase === "blocked") return "warning";
   if (phase === "failed") return "danger";
-  if (phase === "cancelled") return "muted";
+  if (phase === "cancelled") return "";
   return "accent";
 }
 
@@ -122,7 +128,11 @@ export function UploadQueuePanel({ items, onCancel, onRetry, onRemove, onClear }
             : t("upload.queueDone", { n: items.length })}
         </span>
         {finished > 0 ? (
-          <button type="button" className="serein-btn serein-btn--sm serein-btn--quiet" onClick={onClear}>
+          <button
+            type="button"
+            className="serein-btn serein-btn--sm serein-btn--quiet"
+            onClick={onClear}
+          >
             {t("upload.clearFinished")}
           </button>
         ) : null}
@@ -134,7 +144,10 @@ export function UploadQueuePanel({ items, onCancel, onRetry, onRemove, onClear }
           const value = item.phase === "hashing" ? item.hashed : item.sent;
           return (
             <li key={item.id} className="wc-uploadqueue__row" data-phase={item.phase}>
-              <span className={`serein-status-dot serein-status-dot--${tone}`} aria-hidden="true" />
+              <span
+                className={tone ? `serein-status-dot serein-status-dot--${tone}` : "serein-status-dot"}
+                aria-hidden="true"
+              />
               <span className="wc-uploadqueue__name" title={item.name}>
                 {item.name}
               </span>
