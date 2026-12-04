@@ -112,6 +112,13 @@ func (s *Server) handleContentSearch(w http.ResponseWriter, r *http.Request, act
 		if nerr != nil || node.TrashedAt != nil {
 			continue
 		}
+		// Content search is a read oracle even without a snippet: a hit says these bytes
+		// contain the term. A pending or quarantined file must not answer that question.
+		if s.deps.Gate != nil {
+			if gerr := s.deps.Gate.AllowNode(r.Context(), node); gerr != nil {
+				continue
+			}
+		}
 		nodes = append(nodes, node)
 		paths = append(paths, path)
 	}

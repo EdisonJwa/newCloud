@@ -112,6 +112,111 @@ func TestSharePolicyCapsAndDefaultsExpiry(t *testing.T) {
 	}
 }
 
+// TestSharePolicyCannotBeClearedByPatch is the other direction of the same rule: a PATCH that
+// sends zero (or negative) used to mean "no expiry", which made a permanent share out of one the
+// deployment had capped. A policy that only bounds the values a caller sets is not a policy; it is
+// a suggestion.
+func TestSharePolicyCannotBeClearedByPatch(t *testing.T) {
+	h := newHarness(t)
+	h.uploadFile(t, "capped.txt", "bytes")
+	setSharePolicy(t, h, map[string]int64{"limits.share_max_expiry_seconds": 3600})
+
+	// Creating without a duration must still produce an expiring share: the cap is a ceiling, and
+	// an absent value would otherwise be an unbounded one.
+	resp := h.do(http.MethodPost, "/api/shares",
+		strings.NewReader(`{"path":"capped.txt","kind":"link"}`), nil)
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create under a max-expiry policy: %d %s", resp.StatusCode, body)
+	}
+	var created struct {
+		Share struct {
+			ID string `json:"id"`
+		} `json:"share"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Share.ID == "" {
+		t.Fatalf("create response: %v %s", err, body)
+	}
+	exp := shareExpiry(t, h, created.Share.ID)
+	if exp == nil {
+		t.Fatal("a share created without a duration escaped the max-expiry policy")
+	}
+	if d := time.Until(*exp); d > time.Hour+time.Minute || d < 50*time.Minute {
+		t.Fatalf("the cap was not applied as the default: expires in %v, want ~1h", d)
+	}
+
+	// Clearing the expiry is an attempt to live longer than the cap.
+	for _, patch := range []string{`{"expires_in_seconds":0}`, `{"expires_in_seconds":-1}`} {
+		resp = h.do(http.MethodPatch, "/api/shares/"+created.Share.ID, strings.NewReader(patch), nil)
+		body = readBody(resp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("%s clearing expiry answered %d (%s), want 422", patch, resp.StatusCode, body)
+		}
+	}
+	// The refused patches must not have changed anything.
+	if again := shareExpiry(t, h, created.Share.ID); again == nil {
+		t.Fatal("a refused patch cleared the expiry anyway")
+	}
+}
+
+// TestSharePolicyCannotBeClearedByEmptyPassword: the require-password posture applies to changes,
+// not just to creation. Setting the password to the empty string is how a PATCH would otherwise
+// remove the requirement one field at a time.
+func TestSharePolicyCannotBeClearedByEmptyPassword(t *testing.T) {
+	h := newHarness(t)
+	h.uploadFile(t, "passworded.txt", "bytes")
+	setSharePolicy(t, h, map[string]int64{"limits.share_require_password": 1})
+
+	resp := h.do(http.MethodPost, "/api/shares",
+		strings.NewReader(`{"path":"passworded.txt","kind":"link","password":"let-me-in"}`), nil)
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create with password: %d %s", resp.StatusCode, body)
+	}
+	var created struct {
+		Share struct {
+			ID string `json:"id"`
+		} `json:"share"`
+	}
+	_ = json.Unmarshal([]byte(body), &created)
+
+	resp = h.do(http.MethodPatch, "/api/shares/"+created.Share.ID,
+		strings.NewReader(`{"password":""}`), nil)
+	body = readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("clearing the password answered %d (%s), want 422", resp.StatusCode, body)
+	}
+
+	// And a blank replacement is the same removal wearing a value, so it is refused the same way.
+	resp = h.do(http.MethodPatch, "/api/shares/"+created.Share.ID,
+		strings.NewReader(`{"password":"   "}`), nil)
+	body = readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("a whitespace password on PATCH answered %d (%s), want 422", resp.StatusCode, body)
+	}
+}
+
+func TestSharePolicyRejectsABlankPassword(t *testing.T) {
+	// A password of spaces is not a password: it satisfies a "field is non-empty" check while
+	// adding nothing a guesser has to overcome, which is the whole point of the posture.
+	h := newHarness(t)
+	h.uploadFile(t, "blank-password.txt", "bytes")
+	setSharePolicy(t, h, map[string]int64{"limits.share_require_password": 1})
+
+	resp := h.do(http.MethodPost, "/api/shares",
+		strings.NewReader(`{"path":"blank-password.txt","kind":"link","password":"   "}`), nil)
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("a whitespace-only password answered %d (%s), want 422", resp.StatusCode, body)
+	}
+}
+
 func TestSharePolicyRequiresAPasswordOnReadShares(t *testing.T) {
 	h := newHarness(t)
 	h.uploadFile(t, "secret-policy.txt", "bytes")

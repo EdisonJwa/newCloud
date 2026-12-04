@@ -84,7 +84,7 @@ func (h *Handler) mapExternalError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (h *Handler) auditExternal(ctx context.Context, a authz.Actor, m store.Mount, action, rel, result string, bytes int64) {
+func (h *Handler) auditExternal(ctx context.Context, a authz.Actor, m store.Mount, action, rel, result string, bytes int64) error {
 	entry := store.AuditEntry{
 		ActorKind: "user", ActorUserID: a.Ptr(), ActorEmail: a.Email(),
 		Action: action, TargetKind: "mount", TargetID: m.ID.String(),
@@ -95,9 +95,27 @@ func (h *Handler) auditExternal(ctx context.Context, a authz.Actor, m store.Moun
 		b := bytes
 		entry.Bytes = &b
 	}
-	_ = h.meta.WithTx(context.WithoutCancel(ctx), func(ctx context.Context, tx store.Tx) error {
+	return h.meta.WithTx(context.WithoutCancel(ctx), func(ctx context.Context, tx store.Tx) error {
 		return tx.Audit(ctx, entry)
 	})
+}
+
+// auditExternalWrite refuses to report success when the remote change could not be recorded.
+// The bytes are already on the remote; the 503 is the only honest answer, and the log names the
+// mount and path an operator must reconcile.
+func (h *Handler) auditExternalWrite(w http.ResponseWriter, ctx context.Context, a authz.Actor,
+	m store.Mount, action, rel string, bytes int64) bool {
+	if err := h.auditExternal(ctx, a, m, action, rel, "ok", bytes); err != nil {
+		// Error level, not the Debug the logf helper uses: the change exists on the remote and is
+		// absent from the audit chain, which is an incident an operator must reconcile.
+		if h.log != nil {
+			h.log.Error("remote operation succeeded but its audit record could not be written",
+				"mount", m.ID.String(), "path", rel, "action", action, "error", err)
+		}
+		writeXMLError(w, http.StatusServiceUnavailable, "audit-unavailable-after-remote-write")
+		return false
+	}
+	return true
 }
 
 func hrefFor(a authz.Actor, mountName, rel string) string {
@@ -159,7 +177,7 @@ func (h *Handler) handleExternalPropfind(w http.ResponseWriter, r *http.Request,
 	}
 	b.WriteString(`</D:multistatus>` + "\n")
 	io.WriteString(w, b.String())
-	h.auditExternal(ctx, a, tgt.Mount, "file.read", tgt.Rel, "ok", -1)
+	_ = h.auditExternal(ctx, a, tgt.Mount, "file.read", tgt.Rel, "ok", -1)
 }
 
 // xmlText escapes the handful of characters that would break an XML round trip. Kept
@@ -206,7 +224,7 @@ func (h *Handler) handleExternalGet(w http.ResponseWriter, r *http.Request, a au
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Accept-Ranges", "none")
 	w.Header().Set("Last-Modified", entry.ModTime.UTC().Format(http.TimeFormat))
-	h.auditExternal(r.Context(), a, tgt.Mount, "file.read", tgt.Rel, "ok", entry.Size)
+	_ = h.auditExternal(r.Context(), a, tgt.Mount, "file.read", tgt.Rel, "ok", entry.Size)
 	if headOnly {
 		w.WriteHeader(http.StatusOK)
 		return
@@ -248,7 +266,9 @@ func (h *Handler) handleExternalPut(w http.ResponseWriter, r *http.Request, a au
 		h.mapExternalError(w, err)
 		return
 	}
-	h.auditExternal(r.Context(), a, tgt.Mount, "file.write", tgt.Rel, "ok", written)
+	if !h.auditExternalWrite(w, r.Context(), a, tgt.Mount, "file.write", tgt.Rel, written) {
+		return
+	}
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -274,7 +294,9 @@ func (h *Handler) handleExternalMkcol(w http.ResponseWriter, r *http.Request, a 
 		h.mapExternalError(w, err)
 		return
 	}
-	h.auditExternal(r.Context(), a, tgt.Mount, "file.write", tgt.Rel, "ok", 0)
+	if !h.auditExternalWrite(w, r.Context(), a, tgt.Mount, "file.write", tgt.Rel, 0) {
+		return
+	}
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -302,7 +324,9 @@ func (h *Handler) handleExternalDelete(w http.ResponseWriter, r *http.Request, a
 		h.mapExternalError(w, err)
 		return
 	}
-	h.auditExternal(r.Context(), a, tgt.Mount, "file.delete", tgt.Rel, "ok", -1)
+	if !h.auditExternalWrite(w, r.Context(), a, tgt.Mount, "file.delete", tgt.Rel, -1) {
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -341,7 +365,9 @@ func (h *Handler) handleExternalMove(w http.ResponseWriter, r *http.Request, a a
 		h.mapExternalError(w, err)
 		return
 	}
-	h.auditExternal(r.Context(), a, src.Mount, "file.move", src.Rel+" -> "+dstTgt.Rel, "ok", -1)
+	if !h.auditExternalWrite(w, r.Context(), a, src.Mount, "file.move", src.Rel+" -> "+dstTgt.Rel, -1) {
+		return
+	}
 	w.WriteHeader(http.StatusCreated)
 }
 

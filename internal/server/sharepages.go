@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
+	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/share"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
@@ -289,6 +290,12 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 
 	_ = rel
 
+	// A public link is the path most likely to expose content to someone outside the
+	// organisation, so the scan verdict is checked before a download is charged.
+	if !s.contentAllowed(w, r, node) {
+		return
+	}
+
 	// Open before charging. The previous order spent a download and only then
 	// failed with a 404 when the bytes were missing, so a storage fault silently
 	// consumed a visitor's last allowed download.
@@ -551,6 +558,13 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 		})
 		if cerr != nil {
 			return cerr
+		}
+		// Anonymous uploads are the LEAST trusted writes in the product; they were also the
+		// ones with no scan job. The enqueue commits or rolls back with the node.
+		if s.deps.Config.AV.Enabled {
+			if qerr := av.EnqueueScan(ctx, tx, n.ID, res.Hash, res.Size); qerr != nil {
+				return qerr
+			}
 		}
 		return tx.Audit(ctx, store.AuditEntry{
 			ActorKind: "anonymous", ActorIP: clientIP(r), UserAgent: r.UserAgent(),
@@ -878,6 +892,11 @@ func (s *Server) handleShareThumbnail(w http.ResponseWriter, r *http.Request) {
 	if kind := previewKindForNode(node.Name, node.Mime); kind != previewImage {
 		s.observeThumbnail("not_an_image")
 		writeError(w, http.StatusUnsupportedMediaType, "not_an_image", "this file has no thumbnail")
+		return
+	}
+	// Same gate as the authenticated thumbnail route: a share must not render what a download
+	// from the same share would refuse.
+	if !s.contentAllowed(w, r, node) {
 		return
 	}
 

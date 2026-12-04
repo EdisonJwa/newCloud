@@ -25,6 +25,7 @@ import (
 
 	"github.com/EdisonJwa/newCloud/internal/auth"
 	"github.com/EdisonJwa/newCloud/internal/authz"
+	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/blob"
 	"github.com/EdisonJwa/newCloud/internal/config"
 	"github.com/EdisonJwa/newCloud/internal/dav"
@@ -96,6 +97,12 @@ type Deps struct {
 	// Metrics records request outcomes and operational signals. Nil means metrics are not
 	// collected, which is the default for tests that do not care.
 	Metrics *metrics.Registry
+	// Gate is the content-security read gate (Phase 0 audit remediation). Nil means the
+	// deployment runs without a scanner, and every read is allowed exactly as before.
+	//
+	// It is consulted on every path that turns a node into bytes. The verdict is keyed by
+	// SHA-256, so the answer is about the content and not about which node or version named it.
+	Gate *av.Gate
 	// Search is the OPTIONAL content-search engine (core-scope §7.2).
 	//
 	// Nil means the deployment runs `search.engine: none`: name-and-filter search works, content
@@ -176,7 +183,8 @@ func New(deps Deps) (*Server, error) {
 	if deps.AppPass != nil {
 		davHandler := dav.New(deps.Config, deps.Meta, deps.Content, deps.Authz, deps.AppPass).WithLogger(deps.Log).
 			WithTrashLimit(s.maxTrashBytes).
-			WithRevalidation(s.credentialIsStale)
+			WithRevalidation(s.credentialIsStale).
+			WithGate(deps.Gate)
 		if deps.Mounts != nil {
 			davHandler = davHandler.WithMounts(deps.Mounts)
 		}
@@ -426,6 +434,13 @@ func (s *Server) Handler() http.Handler {
 			// Groups: the surface that made group sharing (SHARE-08) reachable at all. The store,
 			// the authorizer and the ACL API all supported groups already; nothing could create
 			// one or put anybody in it.
+			// Content-security operations: status, a paged rescan, and a false-positive
+			// release. The scan queue existed without any way to look at it or re-drive it.
+			r.Route("/admin/av", func(r chi.Router) {
+				r.Get("/", s.handleAdminAVStatus)
+				r.Post("/rescan", s.handleAdminAVRescan)
+				r.Post("/release", s.handleAdminAVRelease)
+			})
 			r.Route("/admin/settings", func(r chi.Router) {
 				r.Get("/", s.handleAdminSettings)
 				r.Put("/{key}", s.handleAdminSetSetting)

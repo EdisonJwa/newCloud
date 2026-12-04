@@ -32,6 +32,7 @@ import (
 
 	"github.com/EdisonJwa/newCloud/internal/auth"
 	"github.com/EdisonJwa/newCloud/internal/authz"
+	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/config"
 	"github.com/EdisonJwa/newCloud/internal/mount"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
@@ -61,6 +62,16 @@ type Handler struct {
 	revalidate func(store.User) bool
 	// mounts serves external storage (ADR-0014). Nil keeps the handler entirely local.
 	mounts *mount.Service
+	// gate is the content-security read gate. Nil means no scanner is configured; a GET then
+	// behaves exactly as before. WebDAV is a full sync surface, so it is not optional when the
+	// deployment enabled scanning: a desktop client must not download what the web refuses.
+	gate *av.Gate
+}
+
+// WithGate wires the content-security read gate.
+func (h *Handler) WithGate(g *av.Gate) *Handler {
+	h.gate = g
+	return h
 }
 
 // WithRevalidation supplies the staleness predicate used to expire App Passwords.
@@ -466,6 +477,14 @@ func writeXMLError(w http.ResponseWriter, status int, condition string) {
 // Getting these wrong is user-visible: a quota failure reported as 500 makes
 // Windows show "unexpected error" instead of "the disk is full".
 func statusForError(err error) int {
+	// Content-security refusals: 409 for quarantined, 423 for awaiting a scan. Both are RFC 4918
+	// statuses a WebDAV client reports as a failed read rather than retrying a server fault.
+	if blocked, ok := av.Blocked(err); ok {
+		if blocked.Reason == av.BlockInfected {
+			return http.StatusConflict
+		}
+		return http.StatusLocked
+	}
 	var maxBytes *http.MaxBytesError
 	switch {
 	case err == nil:

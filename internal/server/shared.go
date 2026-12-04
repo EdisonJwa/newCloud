@@ -203,6 +203,9 @@ func (s *Server) handleSharedContent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
+	if !s.contentAllowed(w, r, node) {
+		return
+	}
 
 	// Content is addressed by (owner, path). Reconstruct the path from the owner's root so
 	// this handler can stream without knowing the caller's namespace.

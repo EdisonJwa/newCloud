@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
+	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/dircommit"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
@@ -34,7 +35,11 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, a authz.Acto
 		writeXMLError(w, statusForError(err), "")
 		return
 	}
-	if !cap.Can(authz.PermRead) {
+	// GET/HEAD serve BYTES, so they require the `download` primitive, not merely `read`.
+	// Every other local content route (JSON download, shared content, thumbnail, ZIP, share
+	// download) already does; this one did not, which made "read metadata but not download" a
+	// grant that WebDAV silently widened. Metadata remains reachable through PROPFIND.
+	if !cap.Can(authz.PermDownload) {
 		writeXMLError(w, http.StatusNotFound, "")
 		return
 	}
@@ -44,6 +49,14 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, a authz.Acto
 		w.Header().Set("Allow", allowHeader())
 		http.Error(w, "is a collection", http.StatusMethodNotAllowed)
 		return
+	}
+	// Checked before the content store is opened, and before Range handling: a partial read of
+	// quarantined bytes is still a read.
+	if h.gate != nil {
+		if gerr := h.gate.AllowNode(r.Context(), node); gerr != nil {
+			writeXMLError(w, statusForError(gerr), "")
+			return
+		}
 	}
 
 	_, rel, _ := h.splitPath(r.URL.Path)
@@ -428,6 +441,14 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, a authz.Acto
 			if uerr != nil {
 				return uerr
 			}
+			// WebDAV is a first-class write path, not a second-class one: before this, a PUT
+			// was the way to publish bytes with no scan job at all. The enqueue is inside the
+			// transaction for the same reason as the API's.
+			if h.cfg.AV.Enabled {
+				if qerr := av.EnqueueScan(ctx, tx, existing.ID, res.Hash, res.Size); qerr != nil {
+					return qerr
+				}
+			}
 			return tx.Audit(ctx, store.AuditEntry{
 				ActorKind: "user", ActorUserID: a.Ptr(),
 				ActorEmail: a.Email(), ActorIP: clientIP(r), UserAgent: r.UserAgent(),
@@ -446,6 +467,11 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, a authz.Acto
 			})
 			if cerr != nil {
 				return cerr
+			}
+			if h.cfg.AV.Enabled {
+				if qerr := av.EnqueueScan(ctx, tx, node.ID, res.Hash, res.Size); qerr != nil {
+					return qerr
+				}
 			}
 			return tx.Audit(ctx, store.AuditEntry{
 				ActorKind: "user", ActorUserID: a.Ptr(),

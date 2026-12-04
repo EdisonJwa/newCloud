@@ -741,10 +741,24 @@ func serve() error {
 			"answer with mode=name and degraded=true")
 	}
 
+	// The content-security gate. Enabled only when a scanner is configured: without one there is
+	// no verdict to wait for, and denying every read would be an outage dressed as a policy.
+	var scanGate *av.Gate
+	if cfg.AV.Enabled {
+		scanGate = av.NewGate(meta, av.Policy{
+			Enabled:     true,
+			OnUnscanned: av.Access(cfg.AV.UnscannedAccess),
+			OnOversize:  av.Access(cfg.AV.OversizeAccess),
+		})
+		log.Info("antivirus read gate enabled",
+			"unscanned_access", cfg.AV.UnscannedAccess, "oversize_access", cfg.AV.OversizeAccess)
+	}
+
 	deps := server.Deps{
 		Config:  cfg,
 		Meta:    meta,
 		Content: content,
+		Gate:    scanGate,
 		// Set for the addressable layout only: reading a historical version needs an address,
 		// and openStorage returns nil here for the tree layout.
 		Blobs:    blobStore,
@@ -802,6 +816,17 @@ func serve() error {
 	if cfg.AV.Enabled {
 		timeout := time.Duration(cfg.AV.TimeoutSec) * time.Second
 		wk.WithAntivirus(av.NewClamd(cfg.AV.Host, timeout), cfg.AV.MaxScanBytes)
+		// Attach the content-addressed reader WITHOUT enabling the scrub (limit 0). It is what
+		// lets the scanner reach a revision the node no longer points at — a version created by
+		// a concurrent overwrite — on the blob layout. The scrub block below overrides the limit
+		// when the operator configured it; the reader stays either way.
+		if blobStore != nil {
+			wk.WithBlobScrub(blobStore, 0)
+		}
+		// The node reader is what makes the TREE layout scannable. The blob reader alone could
+		// only open content-addressed bytes, so every tree-layout job used to complete with a
+		// warning and the file stayed readable and unscanned.
+		wk.WithNodeContent(server.NewContentReader(content, server.PathOfNodeForIndex(meta)))
 		log.Info("antivirus scanning enabled", "host", cfg.AV.Host,
 			"max_scan_bytes", cfg.AV.MaxScanBytes)
 	}

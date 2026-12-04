@@ -50,6 +50,24 @@ func NewContentReader(content layout.ContentStore,
 	return &ContentReader{content: content, pathOf: pathOf}
 }
 
+// OpenNode opens a node's bytes through the active layout, for the antivirus scanner.
+//
+// It is the same path resolution ReadContent uses, deliberately: the scanner and the indexer
+// must agree about where a node's bytes are, or one layout would silently be unscannable (which
+// is exactly the defect this method replaces).
+func (r *ContentReader) OpenNode(ctx context.Context, node store.Node) (io.ReadSeekCloser, error) {
+	if r.content == nil {
+		return nil, fmt.Errorf("no content store is wired")
+	}
+	path, err := r.pathOf(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	return r.content.Open(ctx, layout.Node{
+		Owner: node.OwnerID.String(), Path: path, Size: node.Size,
+	})
+}
+
 // ReadContent returns a node's searchable text, bounded by maxBytes.
 func (r *ContentReader) ReadContent(ctx context.Context, node store.Node, maxBytes int64) (string, error) {
 	if r.content == nil {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,11 @@ import (
 	"github.com/EdisonJwa/newCloud/internal/share"
 	"github.com/EdisonJwa/newCloud/internal/store"
 )
+
+// errSharePasswordPolicy marks a PATCH that would remove a password the deployment requires.
+// Returned from inside the transaction (the share's kind is only known there) and translated to a
+// policy refusal by the handler; mapping it to 500 would call an operator rule a server fault.
+var errSharePasswordPolicy = errors.New("share policy: the password cannot be removed")
 
 // shareJSON is the owner-facing view of a share.
 //
@@ -216,7 +222,9 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 	// decided: creation and the PATCH that can extend it. Refusals are decided BEFORE the
 	// share exists, in the same spirit as every other precondition here.
 	maxExpiry, defaultExpiry, requirePassword := s.sharePolicy(r.Context())
-	if requirePassword && kind != store.ShareRequest && body.Password == "" {
+	if requirePassword && kind != store.ShareRequest && strings.TrimSpace(body.Password) == "" {
+		// Trimmed: a password of spaces satisfies "a value was supplied" while adding no secrecy,
+		// which defeats the guess-resistance the policy exists to provide.
 		writeError(w, http.StatusUnprocessableEntity, "share_policy",
 			"this deployment requires a password on link and email shares")
 		return
@@ -234,6 +242,12 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		// The default is the floor the deployment wants every share to have; the caller can
 		// still choose a SHORTER life explicitly, so it is applied only when they chose none.
 		ttl = defaultExpiry
+	}
+	// A maximum with no value is not a maximum: zero used to mean "never expires", so a share
+	// created without a duration escaped the cap entirely. Under a capped posture an omitted
+	// duration becomes the cap (or the default, if that is shorter).
+	if maxExpiry > 0 && (ttl <= 0 || ttl > maxExpiry) {
+		ttl = maxExpiry
 	}
 
 	created, err := s.deps.Shares.Create(r.Context(), share.NewShare{
@@ -309,14 +323,27 @@ func (s *Server) handleShareUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The max-expiry cap applies to an EXTENSION too (T1c): a share created under the policy
-	// could otherwise be stretched past it afterwards. Decided before the transaction, like
-	// every other refusal on this route — it needs only the requested value, not the row.
-	if patchMax, _, _ := s.sharePolicy(r.Context()); patchMax > 0 && body.ExpiresIn != nil &&
-		*body.ExpiresIn > 0 && time.Duration(*body.ExpiresIn)*time.Second > patchMax {
-		writeError(w, http.StatusUnprocessableEntity, "share_policy",
-			fmt.Sprintf("this deployment caps share expiry at %s", patchMax))
-		return
+	// The sharing posture applies to EDITS, not only to creation (T1c): a share created under the
+	// policy could otherwise be stretched past it afterwards. Two shapes are refused:
+	//
+	//   - a longer duration than the cap, and
+	//   - a zero/negative duration, which clears the expiry. "No expiry" is unbounded life, so it
+	//     is the same bypass expressed as an absence rather than a number.
+	//
+	// Decided before the transaction, like every other refusal on this route — it needs only the
+	// requested value, not the row.
+	patchMax, _, patchRequirePassword := s.sharePolicy(r.Context())
+	if body.ExpiresIn != nil && patchMax > 0 {
+		switch {
+		case *body.ExpiresIn <= 0:
+			writeError(w, http.StatusUnprocessableEntity, "share_policy",
+				"this deployment requires shares to expire; the expiry cannot be removed")
+			return
+		case time.Duration(*body.ExpiresIn)*time.Second > patchMax:
+			writeError(w, http.StatusUnprocessableEntity, "share_policy",
+				fmt.Sprintf("this deployment caps share expiry at %s", patchMax))
+			return
+		}
 	}
 
 	var sh store.Share
@@ -329,6 +356,14 @@ func (s *Server) handleShareUpdate(w http.ResponseWriter, r *http.Request) {
 		// extend their own access.
 		if cur.OwnerID != actor.ID() {
 			return authz.ErrDenied
+		}
+		// The require-password posture applies to edits too. An empty string is how this route
+		// removed a password before; under the policy it is refused instead, and a blank one counts
+		// as empty for the same reason it does at creation: spaces are not a secret. Drop boxes are
+		// exempt for the same reason they are exempt at creation: they cannot read.
+		if patchRequirePassword && body.Password != nil && strings.TrimSpace(*body.Password) == "" &&
+			cur.Kind != store.ShareRequest {
+			return errSharePasswordPolicy
 		}
 		if body.Label != nil {
 			cur.Label = *body.Label
@@ -368,6 +403,11 @@ func (s *Server) handleShareUpdate(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 	if err != nil {
+		if errors.Is(err, errSharePasswordPolicy) {
+			writeError(w, http.StatusUnprocessableEntity, "share_policy",
+				"this deployment requires a password on link and email shares; it cannot be removed")
+			return
+		}
 		s.writeStoreError(w, err)
 		return
 	}

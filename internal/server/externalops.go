@@ -141,7 +141,7 @@ func refuseReadOnly(w http.ResponseWriter, m store.Mount) bool {
 	return false
 }
 
-func (s *Server) auditExternal(r *http.Request, m store.Mount, action, rel, result string, bytes int64) {
+func (s *Server) auditExternal(r *http.Request, m store.Mount, action, rel, result string, bytes int64) error {
 	actor, _ := actorFrom(r.Context())
 	entry := store.AuditEntry{
 		ActorKind: "user", ActorUserID: actor.Ptr(), ActorEmail: actor.Email(),
@@ -154,9 +154,28 @@ func (s *Server) auditExternal(r *http.Request, m store.Mount, action, rel, resu
 		b := bytes
 		entry.Bytes = &b
 	}
-	_ = s.deps.Meta.WithTx(context.WithoutCancel(r.Context()), func(ctx context.Context, tx store.Tx) error {
+	return s.deps.Meta.WithTx(context.WithoutCancel(r.Context()), func(ctx context.Context, tx store.Tx) error {
 		return tx.Audit(ctx, entry)
 	})
+}
+
+// auditExternalWrite records a MUTATION that already happened on the remote.
+//
+// The remote storage and PostgreSQL cannot share a transaction, so an audit failure cannot roll
+// the write back. What it can do is stop the response from claiming success: answering 201 for a
+// change the audit chain does not contain is the "no operation without a record" promise broken
+// silently. 503 names the state honestly and tells the operator to reconcile.
+func (s *Server) auditExternalWrite(w http.ResponseWriter, r *http.Request, m store.Mount,
+	action, rel string, bytes int64) bool {
+	if err := s.auditExternal(r, m, action, rel, "ok", bytes); err != nil {
+		s.deps.Log.Error("remote operation succeeded but its audit record could not be written",
+			"mount", m.ID.String(), "path", rel, "action", action, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable_after_remote_write",
+			"the remote storage operation completed but could not be recorded in the audit log; "+
+				"an operator must reconcile the mount")
+		return false
+	}
+	return true
 }
 
 // handleExternalList lists a remote directory through the same shape as handleList.
@@ -301,7 +320,9 @@ func (s *Server) handleExternalUpload(w http.ResponseWriter, r *http.Request, di
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "the upload exceeded the mount's file limit")
 		return
 	}
-	s.auditExternal(r, tgt.Mount, "file.write", rel, "ok", written)
+	if !s.auditExternalWrite(w, r, tgt.Mount, "file.write", rel, written) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, extEntry(tgt.Mount, rel, external.Entry{
 		Name: name, Size: written, ModTime: time.Now(),
 	}))
@@ -368,7 +389,9 @@ func (s *Server) handleExternalMkdir(w http.ResponseWriter, r *http.Request, dir
 		s.writeExternalError(w, err)
 		return
 	}
-	s.auditExternal(r, tgt.Mount, "file.write", rel, "ok", 0)
+	if !s.auditExternalWrite(w, r, tgt.Mount, "file.write", rel, 0) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, extEntry(tgt.Mount, rel, external.Entry{
 		Name: name, IsDir: true,
 	}))
@@ -410,7 +433,9 @@ func (s *Server) handleExternalRename(w http.ResponseWriter, r *http.Request, tg
 		s.writeExternalError(w, err)
 		return
 	}
-	s.auditExternal(r, tgt.Mount, "file.move", oldRel+" -> "+newRel, "ok", -1)
+	if !s.auditExternalWrite(w, r, tgt.Mount, "file.move", oldRel+" -> "+newRel, -1) {
+		return
+	}
 	writeJSON(w, http.StatusOK, extEntry(tgt.Mount, newRel, external.Entry{Name: newName}))
 }
 
@@ -486,7 +511,9 @@ func (s *Server) handleExternalMove(w http.ResponseWriter, r *http.Request, srcR
 		s.writeExternalError(w, err)
 		return
 	}
-	s.auditExternal(r, srcTgt.Mount, "file.move", srcTgt.Rel+" -> "+dstTgt.Rel, "ok", -1)
+	if !s.auditExternalWrite(w, r, srcTgt.Mount, "file.move", srcTgt.Rel+" -> "+dstTgt.Rel, -1) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"moved": true})
 }
 
@@ -509,7 +536,9 @@ func (s *Server) handleExternalDelete(w http.ResponseWriter, r *http.Request, re
 		s.writeExternalError(w, err)
 		return
 	}
-	s.auditExternal(r, tgt.Mount, "file.delete", rel, "ok", -1)
+	if !s.auditExternalWrite(w, r, tgt.Mount, "file.delete", rel, -1) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "trash": "none",
 		"note": "mounted storage has no trash; the remote deletion was immediate"})
 }

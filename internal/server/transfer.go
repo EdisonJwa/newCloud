@@ -40,6 +40,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
+	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/dircommit"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
@@ -548,6 +549,16 @@ func (s *Server) copyResolved(
 			return cerr
 		}
 		created = file
+		// A copy is content too. The verdict is keyed by hash, so copied bytes usually inherit the
+		// source's, but content that has no verdict (uploaded before scanning was enabled, or an
+		// address the queue never saw) would otherwise never acquire a job: under
+		// `unscanned_access: allow` it would then be served forever. Enqueueing is deduped by hash,
+		// so the common case is one no-op insert.
+		if s.deps.Config.AV.Enabled {
+			if qerr := av.EnqueueScan(ctx, tx, file.ID, res.Hash, res.Size); qerr != nil {
+				return qerr
+			}
+		}
 		return tx.Audit(ctx, store.AuditEntry{
 			ActorKind: "user", ActorUserID: actor.Ptr(), ActorEmail: actor.Email(),
 			ActorIP: clientIP(r), UserAgent: r.UserAgent(),
@@ -940,6 +951,17 @@ func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("the selection has more than %d items; narrow it down", archiveMaxEntries))
 		return
 	}
+	// Refuse the whole archive before the first byte if any member is awaiting a scan or
+	// quarantined. Omitting it would produce a valid ZIP that silently lacks a file the caller
+	// selected — the same dishonest-partial-output the permission check above refuses.
+	if s.deps.Gate != nil {
+		for _, t := range trees {
+			if err := s.treeScanAllowed(r.Context(), t); err != nil {
+				s.writeStoreError(w, err)
+				return
+			}
+		}
+	}
 
 	names := make([]string, 0, len(trees))
 	for _, t := range trees {
@@ -1020,6 +1042,26 @@ func treeBytes(n *treeNode) int64 {
 		return sum
 	}
 	return n.Node.Size
+}
+
+// treeScanAllowed walks a resolved subtree and refuses if any file's content may not be read.
+// It runs before the ZIP header is written, so a refusal is an HTTP status rather than a
+// truncated archive.
+func (s *Server) treeScanAllowed(ctx context.Context, n *treeNode) error {
+	if s.deps.Gate == nil {
+		return nil
+	}
+	if !n.Node.IsDir() {
+		if err := s.deps.Gate.AllowNode(ctx, n.Node); err != nil {
+			return err
+		}
+	}
+	for _, child := range n.Children {
+		if err := s.treeScanAllowed(ctx, child); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // zipTree writes one resolved subtree into the archive.

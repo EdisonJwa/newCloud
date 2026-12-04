@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -257,6 +258,60 @@ func TestMountRefusalsAreTheDocumentedOnes(t *testing.T) {
 	}
 	if _, err := h.meta.Resolve(context.Background(), h.user.ID, "team"); err == nil {
 		t.Fatal("the mount point survived unmount")
+	}
+}
+
+// TestRemoteWriteAfterAuditFailureIsNotReportedAsSuccess is SEC-010's regression.
+//
+// A remote mutation cannot be rolled back, so the only honest answer when its audit row cannot be
+// written is a failure that says exactly that. Before the fix the error was discarded with `_ =`
+// and the client was told 201 — a recorded change that does not exist in the chain.
+func TestRemoteWriteAfterAuditFailureIsNotReportedAsSuccess(t *testing.T) {
+	h, fake, _ := mountHarness(t, nil)
+
+	// The audit append fails from here on. Every other store operation still works, which is what
+	// makes this the interesting case: the remote write succeeds, only its record does not.
+	h.meta.SetAuditFault(errors.New("audit: unavailable"))
+
+	up := multipartBody(t, "team/docs", "unaudited.txt", "written but unrecorded")
+	resp := h.do(http.MethodPost, "/api/files/upload", up, map[string]string{
+		"Content-Type": "multipart/form-data; boundary=" + up.Boundary(),
+	})
+	body := readAll(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a remote write whose audit row failed answered %d (%s), want 503", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "audit_unavailable_after_remote_write") {
+		t.Fatalf("the 503 does not name the failure mode: %s", body)
+	}
+
+	// The bytes ARE on the remote — that is why 503 is the only honest answer and why the message
+	// tells an operator to reconcile rather than claiming nothing happened.
+	rc, err := fake.Open(context.Background(), "docs/unaudited.txt")
+	if err != nil {
+		t.Fatalf("the remote write did not happen, so 503 overstated the damage: %v", err)
+	}
+	rc.Close()
+
+	// With the audit store healthy again, the same write succeeds and the row exists.
+	h.meta.SetAuditFault(nil)
+	up = multipartBody(t, "team/docs", "audited.txt", "recorded now")
+	resp = h.do(http.MethodPost, "/api/files/upload", up, map[string]string{
+		"Content-Type": "multipart/form-data; boundary=" + up.Boundary(),
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("control: a remote write with a healthy audit store = %d, want 201", resp.StatusCode)
+	}
+	var sawRow bool
+	for _, e := range h.meta.AuditLog() {
+		if e.Metadata["via"] == "mount" && e.Metadata["path"] == "docs/audited.txt" {
+			sawRow = true
+		}
+	}
+	if !sawRow {
+		t.Fatal("the successful remote write left no audit row")
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
+	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/dircommit"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
@@ -882,6 +883,14 @@ func (h *Handler) copyNode(ctx context.Context, a authz.Actor, src store.Node, p
 			return cerr
 		}
 		made = node
+		// A COPY is content too. The verdict is keyed by hash, so copied bytes usually inherit the
+		// source's; enqueueing (deduped by hash) covers content that never acquired one, which
+		// would otherwise be served forever under an allow-unscanned posture.
+		if h.cfg.AV.Enabled {
+			if qerr := av.EnqueueScan(ctx, tx, node.ID, res.Hash, res.Size); qerr != nil {
+				return qerr
+			}
+		}
 		return tx.Audit(ctx, store.AuditEntry{
 			ActorKind: "user", ActorUserID: a.Ptr(), ActorEmail: a.Email(),
 			ActorIP: clientIP(r), UserAgent: r.UserAgent(),
@@ -1009,6 +1018,11 @@ func (h *Handler) copyResolved(ctx context.Context, a authz.Actor, tn *treewalk.
 				return cerr
 			}
 			made = n
+			if h.cfg.AV.Enabled {
+				if qerr := av.EnqueueScan(ctx, tx, n.ID, res.Hash, res.Size); qerr != nil {
+					return qerr
+				}
+			}
 			return tx.Audit(ctx, store.AuditEntry{
 				ActorKind: "user", ActorUserID: a.Ptr(), ActorEmail: a.Email(),
 				ActorIP: clientIP(r), UserAgent: r.UserAgent(),

@@ -78,6 +78,11 @@ func (s *Server) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
+	// A thumbnail is decoded content. An image awaiting its scan must not be rendered, or the
+	// preview route becomes the way to look at bytes the download route refuses.
+	if !s.contentAllowed(w, r, node) {
+		return
+	}
 
 	// Refuse early when the stored type says this is not an image, so a request for a PDF
 	// does not open and read it.

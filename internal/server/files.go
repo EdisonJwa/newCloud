@@ -17,6 +17,7 @@ import (
 
 	"github.com/EdisonJwa/newCloud/internal/audit"
 	"github.com/EdisonJwa/newCloud/internal/authz"
+	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/blob"
 	"github.com/EdisonJwa/newCloud/internal/dircommit"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
@@ -405,12 +406,12 @@ func (s *Server) publishFile(
 		// The malware scan rides the same transaction (M5), for the same reason: a publish
 		// that commits without its scan job is a file nobody will ever look at, and a rolled
 		// back publish with a queued job would ask the scanner about a file that does not
-		// exist. The dedupe key is the node id, so rapid saves collapse like index jobs do.
-		if err := tx.Enqueue(ctx, store.Job{
-			Kind: "av.scan", DedupeKey: "av:" + node.ID.String(),
-			Payload: map[string]any{"node_id": node.ID.String()},
-		}); err != nil {
-			return err
+		// exist. The key is the CONTENT hash, so rapid saves collapse and two owners who
+		// uploaded identical bytes share one verdict.
+		if s.deps.Config.AV.Enabled {
+			if err := av.EnqueueScan(ctx, tx, node.ID, res.Hash, res.Size); err != nil {
+				return err
+			}
 		}
 
 		// Last statement in the transaction, on purpose. The audit append takes the global
@@ -841,6 +842,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	// fine-grained bit was expressible, storable, listable, and unenforced.
 	if !cap.Can(authz.PermDownload) {
 		writeError(w, http.StatusNotFound, "not_found", "no such file")
+		return
+	}
+	// The verdict is about the bytes, not about the caller's file: a pending or infected content
+	// address is refused here regardless of who is asking.
+	if !s.contentAllowed(w, r, node) {
 		return
 	}
 
@@ -1707,7 +1713,35 @@ func (s *Server) nodeChecksum(ctx context.Context, node store.Node) []byte {
 //
 // A denied authorization maps to 404, never 403: telling a caller that a path
 // exists but is off-limits is a free enumeration oracle.
+// contentAllowed consults the content-security gate before any bytes are opened.
+//
+// It lives next to writeStoreError so the mapping and the check stay together: a read path that
+// calls the gate but maps its refusal to 500 would be as broken as one that never asked.
+func (s *Server) contentAllowed(w http.ResponseWriter, r *http.Request, node store.Node) bool {
+	if s.deps.Gate == nil {
+		return true
+	}
+	if err := s.deps.Gate.AllowNode(r.Context(), node); err != nil {
+		s.writeStoreError(w, err)
+		return false
+	}
+	return true
+}
+
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
+	// Content-security refusals are not server faults. Pending/error/skipped answers 423 (the
+	// content is not available yet), infected answers 409 (the request conflicts with the
+	// content's state). Neither reveals a signature to the caller.
+	if blocked, ok := av.Blocked(err); ok {
+		if blocked.Reason == av.BlockInfected {
+			writeError(w, http.StatusConflict, "content_blocked",
+				"this file was blocked by the malware scanner")
+			return
+		}
+		writeError(w, http.StatusLocked, "scan_pending",
+			"this file is awaiting a malware scan; try again shortly")
+		return
+	}
 	switch {
 	case errors.Is(err, authz.ErrDenied), errors.Is(err, authz.ErrNotFound),
 		errors.Is(err, store.ErrNotFound):
@@ -1901,6 +1935,14 @@ func (s *Server) handleVersionContent(w http.ResponseWriter, r *http.Request) {
 
 	var hash blob.Hash
 	copy(hash[:], version.SHA256)
+	// A version is content too. Its verdict follows the SHA-256, so an infected revision stays
+	// blocked after it stops being current — which is exactly when nobody would look at it.
+	if s.deps.Gate != nil {
+		if gerr := s.deps.Gate.AllowHash(r.Context(), [32]byte(hash)); gerr != nil {
+			s.writeStoreError(w, gerr)
+			return
+		}
+	}
 	rc, err := s.deps.Blobs.Open(r.Context(), hash)
 	if err != nil {
 		s.writeStoreError(w, err)

@@ -238,17 +238,30 @@ notify:
   retention_days: 90
 
 # Antivirus (M5): asynchronous scanning through a ClamAV clamd daemon. Disabled by default —
-# enabling it is the decision to run a second service beside the binary. A detection
-# quarantines: the file moves to the owner's trash, the owner is notified, and the action is
-# audited. Never a silent deletion, and never a refusal that waits on a daemon.
+# enabling it is the decision to run a second service beside the binary.
+#
+# The verdict is keyed by the file's SHA-256, not by its name or node id, so it survives rename,
+# copy, deduplication, version restore, and a concurrent overwrite. A clean verdict means the
+# scanner consumed EVERY byte; a file above max_scan_bytes is recorded as skipped, never as a
+# partial scan reported clean. A detection blocks every read of those bytes and records an
+# infected verdict; the triggering node is also moved to the owner's trash and the owner is
+# notified, but the trash is presentation — restoring it does not make the bytes readable.
+# Releases (false positives) and rescans are administrator operations at /api/admin/av.
 antivirus:
   enabled: false
   # clamd TCP address (the loopback default is where a beside-the-binary daemon listens).
   host: "127.0.0.1:3310"
   # Bounds one scan session, both directions.
   timeout_seconds: 30
-  # A file larger than this is not scanned; the job says so in the log rather than hanging.
+  # Files above this are SKIPPED as a whole. They are not truncated and scanned: a prefix scan
+  # cannot name a signature in the tail, so reporting it clean would be a false pass.
   max_scan_bytes: 104857600            # 100 MiB
+  # What a read does while there is no clean verdict: "deny" (default) or "allow".
+  # pending, failed, and never-scanned content all count as "no clean verdict".
+  unscanned_access: deny
+  # The same question for content skipped by max_scan_bytes. Separated because an operator may
+  # accept a large unscanned file while still refusing a small one whose scan has not run.
+  oversize_access: deny
 
 # External storage mounts (ADR-0014): SMB/SFTP/FTP/WebDAV remotes as top-level folders,
 # browsed in place, never copied. Disabled by default — enabling it is the decision to let

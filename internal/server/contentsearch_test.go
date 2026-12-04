@@ -24,6 +24,8 @@ import (
 
 	// Aliased because this package's test files already have a `search` helper (the name search
 	// fixture), and a package name and a function name cannot share a scope.
+	"github.com/EdisonJwa/newCloud/internal/av"
+	"github.com/EdisonJwa/newCloud/internal/config"
 	enginesearch "github.com/EdisonJwa/newCloud/internal/search"
 	"github.com/EdisonJwa/newCloud/internal/server"
 	"github.com/EdisonJwa/newCloud/internal/store"
@@ -90,6 +92,59 @@ func (f *fakeEngine) Delete(_ context.Context, nodeID uuid.UUID) error {
 func indexingHarness(t *testing.T, engine enginesearch.Engine) *harness {
 	t.Helper()
 	return newHarnessTuned(t, nil, func(d *server.Deps) { d.Search = engine })
+}
+
+// TestASearchHitIsDroppedUntilItsContentIsClean is SEC-011's regression.
+//
+// A hit is a read oracle even without a snippet: it says these bytes contain the term. A pending,
+// failed, or quarantined file must not answer that question, and the caller's own ACL grant must
+// not change that — the verdict is about the content, not about who is asking.
+func TestASearchHitIsDroppedUntilItsContentIsClean(t *testing.T) {
+	engine := &fakeEngine{}
+	h := newHarnessTuned(t, func(c *config.Config) {
+		c.AV.Enabled = true
+		c.AV.UnscannedAccess = "deny"
+		c.AV.OversizeAccess = "deny"
+	}, func(d *server.Deps) {
+		d.Search = engine
+		d.Gate = av.NewGate(d.Meta, av.Policy{
+			Enabled: true, OnUnscanned: av.AccessDeny, OnOversize: av.AccessDeny,
+		})
+	})
+
+	node := h.uploadFile(t, "pending-plan.txt", "the plan is due tuesday")
+	engine.docs = []uuid.UUID{node.ID}
+
+	// The upload queued a scan; no verdict exists yet, so the hit must be dropped.
+	resp := h.do(http.MethodGet, "/api/files/search?q=plan&mode=content", nil, nil)
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("content search: %d %s", resp.StatusCode, body)
+	}
+	if contains(body, "pending-plan.txt") {
+		t.Fatalf("a pending scan still produced a search hit, which answers whether the bytes "+
+			"contain the term: %s", body)
+	}
+
+	// Clean opens it. The gate is consulted per hit, so the same engine result now counts.
+	setScan(t, h, node, store.ScanClean, "")
+	resp = h.do(http.MethodGet, "/api/files/search?q=plan&mode=content", nil, nil)
+	body = readBody(resp)
+	resp.Body.Close()
+	if !contains(body, "pending-plan.txt") {
+		t.Fatalf("a clean file was dropped from search as well, so the test proves nothing: %s",
+			body)
+	}
+
+	// And a detection closes it again, over and above the owner's own grant.
+	setScan(t, h, node, store.ScanInfected, "Test.EICAR")
+	resp = h.do(http.MethodGet, "/api/files/search?q=plan&mode=content", nil, nil)
+	body = readBody(resp)
+	resp.Body.Close()
+	if contains(body, "pending-plan.txt") {
+		t.Fatalf("a quarantined file produced a search hit: %s", body)
+	}
 }
 
 // TestTheIndexNeverAuthorises is §7.2's central security property, stated as a test.

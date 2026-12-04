@@ -552,10 +552,21 @@ type AVConfig struct {
 	Host string `yaml:"host"`
 	// TimeoutSec bounds one scan session, both directions.
 	TimeoutSec int `yaml:"timeout_seconds"`
-	// MaxScanBytes caps how much of a file is streamed to the daemon. A file above the cap is
-	// NOT scanned and the job says so in the log — skipped is a state an operator can query,
-	// while a scan that silently never finishes is one they cannot.
+	// MaxScanBytes caps the size of a file that will be scanned. A file above the cap is NOT
+	// scanned: the verdict is recorded as `skipped` with reason `too_large`, never as a partial
+	// scan reported clean. Zero means no client-side cap (the daemon's StreamMaxLength still
+	// applies and is classified as too large).
 	MaxScanBytes int64 `yaml:"max_scan_bytes"`
+	// UnscannedAccess decides what a read of content without a clean verdict does:
+	// "deny" (default) or "allow". Pending, failed, and never-seen content are all "unscanned".
+	//
+	// deny is the default because this product's claim is that a file's state is knowable; an
+	// unknown state served as if it were clean is the defect this lifecycle exists to remove.
+	UnscannedAccess string `yaml:"unscanned_access"`
+	// OversizeAccess decides the same question for content skipped by MaxScanBytes. Separate
+	// from UnscannedAccess because a deployment may accept the risk of a large file while still
+	// refusing one whose scan has not run.
+	OversizeAccess string `yaml:"oversize_access"`
 }
 
 // SearchConfig governs the OPTIONAL content-search engine (core-scope §7.2, ADR-0016).
@@ -1018,6 +1029,20 @@ func (c *Config) Validate() error {
 	}
 	if c.AV.MaxScanBytes < 0 {
 		return invalid("antivirus.max_scan_bytes cannot be negative, got %d", c.AV.MaxScanBytes)
+	}
+	c.AV.UnscannedAccess = strings.ToLower(strings.TrimSpace(c.AV.UnscannedAccess))
+	if c.AV.UnscannedAccess == "" {
+		c.AV.UnscannedAccess = "deny"
+	}
+	if c.AV.UnscannedAccess != "deny" && c.AV.UnscannedAccess != "allow" {
+		return invalid("antivirus.unscanned_access must be deny or allow, got %q", c.AV.UnscannedAccess)
+	}
+	c.AV.OversizeAccess = strings.ToLower(strings.TrimSpace(c.AV.OversizeAccess))
+	if c.AV.OversizeAccess == "" {
+		c.AV.OversizeAccess = "deny"
+	}
+	if c.AV.OversizeAccess != "deny" && c.AV.OversizeAccess != "allow" {
+		return invalid("antivirus.oversize_access must be deny or allow, got %q", c.AV.OversizeAccess)
 	}
 
 	// The search engine (§7.2). Validated here for the same reason mail is: a key that is accepted,

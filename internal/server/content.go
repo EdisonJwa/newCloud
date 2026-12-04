@@ -116,6 +116,11 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such content")
 		return
 	}
+	// A ticket is authorization, not a clean verdict. The content origin asks the same gate as
+	// the application origin, or the split would be a way around the scan.
+	if !s.contentAllowed(w, r, node) {
+		return
+	}
 
 	rc, err := s.deps.Content.Open(r.Context(), layout.Node{
 		Owner: ownerID.String(), Path: rel,
