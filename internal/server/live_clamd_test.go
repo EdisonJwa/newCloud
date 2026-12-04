@@ -13,6 +13,7 @@ package server_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -339,5 +340,155 @@ func TestLiveClamAVZIPPreflightUsesTheScanVerdict(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusOK && strings.Contains(post, "EICAR") {
 		t.Fatal("the archive contains the quarantined file")
+	}
+}
+
+// TestLiveClamAVQuarantinesADropBoxUpload: an anonymous drop-box upload is the least trusted write
+// in the product; the real daemon's verdict must reach it and block the bytes.
+func TestLiveClamAVQuarantinesADropBoxUpload(t *testing.T) {
+	h, w := liveClamd(t)
+	resp := h.do(http.MethodPost, "/api/shares",
+		strings.NewReader(`{"path":"/","kind":"request"}`), nil)
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create drop box: %d %s", resp.StatusCode, body)
+	}
+	var created struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Token == "" {
+		t.Fatalf("drop box token: %v %s", err, body)
+	}
+
+	mb := multipartBody(t, "", "eicar-drop.txt", eicarText)
+	resp = h.do(http.MethodPost, "/s/"+created.Token+"/upload", mb,
+		map[string]string{"Content-Type": "multipart/form-data; boundary=" + mb.Boundary()})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("drop-box upload: %d", resp.StatusCode)
+	}
+
+	drain(t, w)
+	sum := sha256.Sum256([]byte(eicarText))
+	if err := h.meta.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		rec, rerr := tx.BlobScan(ctx, sum)
+		if rerr != nil {
+			return rerr
+		}
+		if rec.State != store.ScanInfected {
+			t.Fatalf("drop-box verdict = %q, want infected", rec.State)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLiveClamAVCopyInheritsTheVerdict: COPY is a write the product supports server-side. The copy
+// shares the content address, so the real detection must block both nodes, not only the uploaded one.
+func TestLiveClamAVCopyInheritsTheVerdict(t *testing.T) {
+	h, w := liveClamd(t)
+	upload := multipartBody(t, "", "eicar-copy-src.txt", eicarText)
+	resp := h.do(http.MethodPost, "/api/files/upload", upload,
+		map[string]string{"Content-Type": "multipart/form-data; boundary=" + upload.Boundary()})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload: %d", resp.StatusCode)
+	}
+
+	status, out := postBatch(t, h, map[string]any{
+		"op":    "copy",
+		"items": []map[string]string{{"from": "eicar-copy-src.txt", "to": "eicar-copy-dst.txt"}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("copy: %d %v", status, out)
+	}
+
+	drain(t, w)
+
+	// The copy's node is trashed by the same hash verdict (both name the same bytes), so neither
+	// path serves them.
+	for _, path := range []string{"eicar-copy-src.txt", "eicar-copy-dst.txt"} {
+		resp = h.do(http.MethodGet, "/api/files/download?path="+url.QueryEscape(path), nil, nil)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Fatalf("copy path %q was downloadable after detection", path)
+		}
+	}
+}
+
+// TestLiveClamAVQuarantinesALegacyResumableUpload: the deprecated resumable protocol is still a
+// publish path and still carries bytes, so the real daemon's verdict must apply to it too.
+func TestLiveClamAVQuarantinesALegacyResumableUpload(t *testing.T) {
+	h, w := liveClamd(t)
+	resp := h.do(http.MethodPost, "/api/files/uploads",
+		jsonBody(t, map[string]any{
+			"path": "", "name": "eicar-resumable.txt", "size": len(eicarText),
+		}), jsonCT())
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.ID == "" {
+		t.Fatalf("session id: %v %s", err, body)
+	}
+	resp = h.do(http.MethodPut, "/api/files/uploads/"+created.ID, strings.NewReader(eicarText),
+		map[string]string{
+			"Content-Range": fmt.Sprintf("bytes 0-%d/%d", len(eicarText)-1, len(eicarText)),
+		})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		t.Fatalf("chunk: %d", resp.StatusCode)
+	}
+	resp = h.do(http.MethodPost, "/api/files/uploads/"+created.ID+"/complete", nil, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("complete: %d", resp.StatusCode)
+	}
+
+	drain(t, w)
+	sum := sha256.Sum256([]byte(eicarText))
+	if err := h.meta.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		rec, rerr := tx.BlobScan(ctx, sum)
+		if rerr != nil {
+			return rerr
+		}
+		if rec.State != store.ScanInfected {
+			t.Fatalf("resumable verdict = %q, want infected", rec.State)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLiveClamAVBlocksAnInfectedHistoricalVersion: a version is content too. The current revision
+// may be clean while the old one is infected; the version route must refuse the old bytes.
+func TestLiveClamAVBlocksAnInfectedHistoricalVersion(t *testing.T) {
+	h, w := liveClamd(t)
+	h.uploadFile(t, "eicar-history.txt", eicarText)
+	// Overwrite immediately: v1 becomes the EICAR bytes, the current revision is benign.
+	h.uploadFile(t, "eicar-history.txt", strings.Repeat("benign replacement\n", 100))
+
+	drain(t, w)
+
+	// Current revision: clean and readable.
+	resp := h.do(http.MethodGet, "/api/files/download?path=eicar-history.txt", nil, nil)
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("current revision: %d %s", resp.StatusCode, body)
+	}
+	// Historical revision: the real daemon detected it, so it is refused.
+	resp = h.do(http.MethodGet, "/api/files/version?path=eicar-history.txt&version=1", nil, nil)
+	body = readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("infected version 1 = %d (%s), want 409", resp.StatusCode, body)
 	}
 }
