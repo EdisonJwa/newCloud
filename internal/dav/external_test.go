@@ -60,7 +60,7 @@ func externalHarness(t *testing.T) (*httptest.Server, string, string, *external.
 		t.Fatal(err)
 	}
 	svc := mount.New(meta, cfg, cipher, nil)
-	svc.RegisterDial("webdav", func(ctx context.Context, endpoint, root, u, p string) (external.Storage, error) {
+	svc.RegisterDial("webdav", func(ctx context.Context, opts external.DialOptions) (external.Storage, error) {
 		return fake, nil
 	})
 	if _, err := svc.Create(context.Background(), user, mount.CreateInput{
