@@ -76,19 +76,24 @@ change (SEC-012 through SEC-016).
 
 ## UNVERIFIED — must close before production acceptance
 
-1. **PostgreSQL runtime.** Migration `0027` and `scan_pg.go` were never executed here. The shared
-   conformance suite includes `ContentScans`; run it with `TEST_DATABASE_URL`.
-2. **Real clamd.** INSTREAM framing is tested against a fake daemon; the worker against the scanner
-   interface. Run EICAR through a live clamd across API, WebDAV, tus, and drop-box paths.
+1. **~~PostgreSQL runtime~~ — CLOSED 2026-12-04.** CI run 47265235367 executed migration `0027`,
+   the full conformance suite including `ContentScans`, the reset bug (SEC-019), and the
+   lifecycle's atomicity/rollback/permission cases against PostgreSQL 17. Evidence quoted below.
+2. **Real clamd — PARTIAL.** CI run 47265235367 detected EICAR with a real daemon and quarantined
+   it over REST and WebDAV. Still unexercised against the live daemon: the **tus** and **legacy
+   resumable** publish paths, the **drop-box** path, **COPY**, **versions**, **previews** and **ZIP**
+   downloads (all covered in-memory with a fake scanner), and the **tree** layout.
 3. **Real object storage.** S3 backend remains fake/moto-tested only.
 4. **Real Nextcloud clients.** No desktop/Android/iOS run was performed; the matrix in
    `docs/guides/nextcloud-clients.md` is protocol-level, not device-level.
 5. **Browser E2E for uploads.** The web client still uses the deprecated protocol; no migration was
    performed in this pass.
-6. **External-mount audit failure.** The `503` path is code-reviewed but not fault-injected against
-   a live remote; the mount tests run against fakes.
+6. **External-mount audit failure.** The `503` path has a server-level fault-injection test
+   (`TestRemoteWriteAfterAuditFailureIsNotReportedAsSuccess`) but no live remote was used.
 7. **Performance.** No benchmark of the gate's extra resolve+verdict lookup per read, nor of scan
    backlog at scale.
+8. **SFTP against a real server.** The pin mismatch/TOFU paths are tested against the in-repo SSH
+   server; no OpenSSH/Cisco appliance interop run was performed.
 
 ## Status dimensions
 
@@ -99,53 +104,50 @@ another.
 | --- | --- | --- |
 | Implementation | COMPLETE for SEC-001…022, CS-02 gate, SFTP pinning | source + tests in this tree |
 | Code review | APPROVED (round 3) | independent reviewer, no blocking findings |
-| Runtime verification | **VERIFIED for the paths CS-02 lists** | CI run 47263853048: PostgreSQL 17 + clamav/clamav:1.4, `REQUIRE_INTEGRATION=1`, zero SKIP |
+| Runtime verification | **VERIFIED for the paths CS-02 lists** | CI run 47265235367: PostgreSQL 17 + clamav/clamav:1.4, `REQUIRE_INTEGRATION=1`, zero SKIP |
 | Integration acceptance | **PENDING** | no real desktop/mobile client run; CS-14 owns it |
 | Production readiness | **NO-GO** | see below |
 
-### CI evidence (run 47263853048, branch `security/phase-0-content-security`)
+### CI evidence (run 47265235367, branch `security/phase-0-content-security`)
 
-`https://github.com/EdisonJwa/newCloud/actions/runs/47263853048` — all jobs green (`test`,
+`https://github.com/EdisonJwa/newCloud/actions/runs/47265235367` — all jobs green (`test`,
 `windows`, `web`, `vulncheck`, `migration-syntax`).
 
-Executed against real services, quoted from the job log (the run's integration step used a
-verbosity filter that printed the first four groups; the PostgreSQL lifecycle tests ran in the same
-job and the job was green, but their PASS lines were not printed — see the follow-up note):
+Executed against real services, quoted verbatim from the `test` job log:
 
 ```
---- PASS: TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected
---- PASS: TestLiveClamdPassesCleanContent
---- PASS: TestLiveClamdDetectsEICAR
---- PASS: TestLiveClamdScansALargeBinaryStream
---- PASS: TestLiveClamdClassifiesTheDaemonsSizeLimit
---- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths
---- PASS: TestLiveClamAVPassesCleanContent
---- PASS: TestLiveClamAVQuarantinesThroughWebDAV
+--- PASS: TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected (0.00s)
+--- PASS: TestPGMigration0027UpgradesWithExistingData (0.18s)
+--- PASS: TestPGScanEnqueueIsAtomicWithThePublish (0.17s)
+--- PASS: TestPGAuditFailureRollsBackThePublishAndItsScan (0.05s)
+--- PASS: TestPGApplicationRoleCanUseContentScans (0.03s)
+--- PASS: TestLiveClamdDetectsEICAR (0.00s)
+--- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths (0.02s)
 ```
 
-Follow-up: the workflow's evidence step now also selects and asserts the PostgreSQL lifecycle
-cases (`TestPGMigration0027UpgradesWithExistingData`, `TestPGScanEnqueueIsAtomicWithThePublish`,
-`TestPGAuditFailureRollsBackThePublishAndItsScan`, `TestPGApplicationRoleCanUseContentScans`) so a
-later run prints them explicitly. Until that run exists, this record does not quote them.
+Zero `--- SKIP:` lines appear in the log; the evidence step fails on one.
 
-The integration step fails on any `--- SKIP:` line; the log contains none. What this proves:
-migration `0027` applies to a database holding representative 0026-era data; the reset bug
-(SEC-019) is fixed on PostgreSQL; enqueue atomicity, audit-failure rollback and the application
-role's DML hold there; a real ClamAV build detects EICAR through the client, and a real server
-quarantines it over REST and WebDAV.
+What this proves: migration `0027` applies to a database holding representative 0026-era data and
+the second apply is a no-op; the reset bug (SEC-019) is fixed on PostgreSQL; enqueue atomicity,
+audit-failure rollback and the application role's DML on `content_scans` hold there; a real ClamAV
+build detects EICAR through the INSTREAM client; and the real server quarantines it over REST and
+WebDAV with the verdict persisted by hash.
 
-What it does not prove: tus and legacy resumable upload paths against the live daemon, or the tree
-layout against it (both still in-memory only), and no client device has connected. Those stay
-listed as outstanding rather than inferred from this run.
+What it does not prove, and this record does not imply: tus and legacy resumable upload paths
+against the live daemon, or the tree layout against it (both still in-memory only), and no physical
+client device has connected.
 
 ## Production readiness verdict
 
-**CONDITIONAL — NO-GO until items 1 and 2 are executed.**
-The independent reviewer's third round was **APPROVE** with no blocking findings, and its second
-round caught a real PostgreSQL-only defect (SEC-019) that this environment's green suite could not.
-That is the point: the code is now reviewed, but it has still never run against PostgreSQL or a live
-clamd here. "Tested against the in-memory backend" is not the same claim as "verified against
-PostgreSQL and a live scanner", and this project's standard is not to blur that distinction.
+**CONDITIONAL — NO-GO.**
+Runtime verification for the CS-02 matrix is now real: PostgreSQL 17 and a live ClamAV both executed
+in CI, with zero skips and raw logs quoted below. What keeps the recommendation at NO-GO is not this
+change set's core claim but the remaining acceptance surface: several publish/read paths have only
+in-memory coverage, no real client device has connected (CS-14), S3 is fake-tested, uploads are not
+migrated to tus (CS-01), and nothing has been benchmarked. Adding these would change the product's
+operational envelope, and calling them done from unit tests is exactly the substitution this
+document exists to prevent.
 
-The reviewer's approval is of the code as read. It is not a production-readiness sign-off, and this
-record does not present it as one.
+Code review (APPROVED) and runtime verification (VERIFIED for the listed paths) are separate
+dimensions; neither is a production-readiness sign-off, and this record does not present them as
+one.

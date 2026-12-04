@@ -23,7 +23,8 @@ the database and daemon it targets here.
 
 ### CS-02 — Execute the content-security verification matrix
 
-- **Priority:** P0. **Status:** VERIFYING (CI gate implemented 2026-12-04; green-run evidence pending).
+- **Priority:** P0. **Status:** VERIFYING (CI gate implemented; PostgreSQL and live-clamd cases
+  executed green on 2026-12-04, run 47265235367; remaining publish/read paths listed below).
 - **Problem:** migration `0027` and `scan_pg.go` had not run against PostgreSQL, and no real clamd
   had judged a byte. That gap hid SEC-019.
 - **Solution (landed):** the `test` job runs PostgreSQL 17 and `clamav/clamav:1.4`
@@ -39,7 +40,10 @@ the database and daemon it targets here.
   WebDAV and the worker end to end; tus/resumable are covered in memory only), and the tree layout
   against the live daemon.
 - **Acceptance:** raw CI log + run URL attached to the status report; zero SKIP in the integration
-  log; every listed path exercised.
+  log; every listed path exercised. The first half is met
+  (`docs/verification/test-matrix.md` quotes the run); the second is not — tus, legacy resumable,
+  drop-box, COPY, versions, previews and ZIP against the live daemon, plus the tree layout, remain
+  in-memory only.
 - **Depends on:** CI runners. **Complexity:** S (done) / S (remaining paths).
 
 ### CS-01 — Migrate the web client to tus
