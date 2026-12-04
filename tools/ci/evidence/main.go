@@ -31,6 +31,7 @@ type requiredTest struct {
 var required = []requiredTest{
 	{"TestPGConformance", "/internal/store"},
 	{"TestPGConformance/ContentScans", "/internal/store"},
+	{"TestPGConformance/Namespaces", "/internal/store"},
 	{"TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected", "/internal/store"},
 	{"TestPGMigration0027UpgradesWithExistingData", "/internal/store"},
 	{"TestPGMigration0028HostKeyUpgrade", "/internal/store"},
