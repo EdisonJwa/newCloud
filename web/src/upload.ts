@@ -216,7 +216,8 @@ export async function runUpload(options: RunOptions): Promise<UploadResult> {
  * rather than silently starting a fresh upload.
  */
 export async function resumeUpload(options: RunOptions): Promise<UploadResult> {
-  const accountId = await resolveAccountId(options.accountId);
+  // The legacy branch resolves no account: its records predate the field, and asking for one would
+  // make a working fallback depend on `/api/auth/me` for a property it cannot use anyway.
   if (uploadProtocol() === "legacy") {
     const rec = readLegacyPending().find(
       (r) => r.name === options.file.name && r.size === options.file.size && r.lastModified === options.file.lastModified,
@@ -234,6 +235,7 @@ export async function resumeUpload(options: RunOptions): Promise<UploadResult> {
     return { ...outcome, protocol: "legacy" };
   }
 
+  const accountId = await resolveAccountId(options.accountId);
   if (!findTusPending(readTusPending(), accountId, options.file.name)) {
     throw new APIError(0, "no_match", "no unfinished upload matches that file");
   }
