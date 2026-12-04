@@ -14,7 +14,7 @@ Anything that needs them is marked UNVERIFIED and remains an acceptance blocker.
 | `go vet ./...` | PASS at baseline; final run below |
 | `go test ./internal/store ./internal/storetest ./internal/worker ./internal/av` | PASS (436 tests at the intermediate checkpoint) |
 | `go test ./internal/config ./internal/server ./internal/dav` | PASS (865 tests at the intermediate checkpoint) |
-| `go test ./... -count=1` | **PASS — 1,870 tests in 56 packages** (final). Commit `e8b5f06`'s message says 1,869: that number was inferred before the last run and is wrong; this table is the authoritative count. |
+| `go test ./... -count=1` | **PASS — 1,902 tests in 58 packages** (final, Go 1.27.3). Commit `e8b5f06`'s message says 1,869: that number was inferred before the last run and is wrong; this table is the authoritative count. |
 | `go test -race ./internal/av ./internal/worker ./internal/store ./internal/dav -count=1` | PASS — 684 tests |
 | `go test -race ./internal/server -count=1` | PASS — 555 tests |
 | `go vet ./...` | PASS (final) |
@@ -80,10 +80,9 @@ change (SEC-012 through SEC-016).
    the full conformance suite including `ContentScans`, the reset bug (SEC-019), and the
    lifecycle's atomicity/rollback/permission cases against PostgreSQL 17. Evidence quoted below.
 2. **Real clamd — PARTIAL.** A real daemon detects EICAR and quarantine holds over REST, WebDAV,
-   **tus**, the **tree layout**, and the **ZIP preflight** (the archive is refused while pending and
-   never contains the quarantined file). Still unexercised against the live daemon: the **legacy
-   resumable** publish path, the **drop-box** path, **COPY**, **versions** and **previews** (all
-   covered in-memory with a fake scanner).
+   **tus**, **legacy resumable**, **drop-box**, **COPY**, **versions**, the **tree layout**, and the
+   **ZIP preflight**. Not exercised live: **previews** (EICAR is not an image and there is no safe
+   infected-image fixture; the pending-image gate is covered in-memory).
 3. **Real object storage.** S3 backend remains fake/moto-tested only.
 4. **Real Nextcloud clients.** No desktop/Android/iOS run was performed; the matrix in
    `docs/guides/nextcloud-clients.md` is protocol-level, not device-level.
@@ -105,7 +104,7 @@ another.
 | --- | --- | --- |
 | Implementation | COMPLETE for SEC-001…022, CS-02 gate, SFTP pinning | source + tests in this tree |
 | Code review | APPROVED (round 3) | independent reviewer, no blocking findings |
-| Runtime verification | **VERIFIED for the paths CS-02 lists** | CI run 47270029745: PostgreSQL 17 + clamav/clamav:1.4, `REQUIRE_INTEGRATION=1`, zero SKIP |
+| Runtime verification | **VERIFIED for the paths CS-02 lists** | CI runs 47270029745 and 47298868035 (Go 1.27.4): PostgreSQL 17 + clamav/clamav:1.4, `REQUIRE_INTEGRATION=1`, structured evidence gate, zero skips |
 | Integration acceptance | **PENDING** | no real desktop/mobile client run; CS-14 owns it |
 | Production readiness | **NO-GO** | see below |
 
@@ -126,8 +125,22 @@ Executed against real services, quoted verbatim from the `test` job log:
 --- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths (0.02s)
 ```
 
-Zero `--- SKIP:` lines appear in the log; the evidence step fails on one. The final HEAD
-`b26693d` (documentation-only after `e8b5f06`) is green in run 47271946948.
+Zero `--- SKIP:` lines appear in the log; the evidence step fails on one.
+
+The Go 1.27.4 merge (commit `34a1a39`, run `47298868035`) is green on all five jobs, and its
+structured evidence step reports:
+
+```
+evidence OK: 15 required tests passed, no mandatory skips, 0 optional skips
+```
+
+Go 1.27 compatibility: before the bump, 23 golden fixtures were generated under Go 1.26.11
+(audit preimages/hashes/metadata, checkpoint canonical bytes and Ed25519 signatures, ticket tokens
+and MACs, upload-session records, audit export JSON/CSV, export manifest, SBOM, SHA256SUMS). They
+pass unchanged under Go 1.27.4, and a sensitivity check failed at the first differing byte when one
+fixture was altered. The upgrade branch's full suite and 25 golden tests pass under 1.27.4. What
+this does not prove: an independent regeneration under 1.26.11 on this machine (the fixtures were
+produced on the isolated branch; the record relies on that branch's log), and a container build.
 
 What this proves: migration `0027` applies to a database holding representative 0026-era data and
 the second apply is a no-op; the reset bug (SEC-019) is fixed on PostgreSQL; enqueue atomicity,
