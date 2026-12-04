@@ -346,13 +346,13 @@ No finding is closed on the strength of a configuration key or an API existing.
 One status cannot express the difference between "the code exists", "someone reviewed it", "it ran",
 and "it is fit for production". These are tracked separately:
 
-| Dimension | Status | Basis |
+| Dimension | Status (2026-12-04) | Basis |
 | --- | --- | --- |
-| Implementation | COMPLETE for SEC-001…019 | source + tests in this tree |
-| Code review | APPROVED | independent reviewer, third round |
-| Runtime verification | **PARTIAL** | in-memory backend and fake scanner only; PostgreSQL and live clamd not executed here |
-| Integration acceptance | **PENDING** | no real client, daemon, or database run; CS-02 owns this |
-| Production readiness | **NO-GO** | items 1 and 2 of `docs/verification/test-matrix.md` are unsatisfied |
+| Implementation | COMPLETE for SEC-001…022 and SEC-024/025; **SEC-023 OPEN** (tree layout, CS-28) | source + tests in this tree |
+| Code review | APPROVED for rounds 1–5 (SEC-001…022); SEC-024/025 and the Go 1.27/ADR batch under review | independent reviewer |
+| Runtime verification | **VERIFIED for the CS-02 paths** | CI runs 47270029745 and 47298868035 (Go 1.27.4): PostgreSQL 17 + real clamd, structured evidence gate, zero skips |
+| Integration acceptance | **PENDING** | no physical client device has connected; CS-14 owns it |
+| Production readiness | **NO-GO** | SEC-023 (tree binding), remaining live paths, real clients and benchmarks outstanding |
 
 An APPROVE in the code-review dimension does not imply any of the others.
 
