@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. Current mounts expose `read_only` and the SFTP pin but no trust mode or capability declaration.
 - **Related:** ADR-0014, ADR-0023, CS-05, CS-09
 
 ## Context

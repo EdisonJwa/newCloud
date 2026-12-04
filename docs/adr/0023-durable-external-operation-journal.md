@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. Current external mutations still audit after the remote operation and answer 503 when the audit fails; there is no journal.
 - **Related:** ADR-0014 (external mounts), ADR-0024 (external trust), CS-05, CS-09
 
 ## Context

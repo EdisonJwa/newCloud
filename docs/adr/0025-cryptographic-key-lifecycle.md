@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. No key identifiers, versions or rotation exist yet beyond the SFTP pin and the single audit signing key.
 - **Related:** ADR-0001 (scope), ADR-0026 (audit signatures), ADR-0028 (release authenticity), PQC D3
 
 ## Context

@@ -172,6 +172,7 @@ claimed as done.
 | CS-25 | SSRF review across every outbound request (mounts, OIDC, search, S3, mail, webhooks) | P1 | NOT STARTED |
 | CS-26 | Resource-exhaustion review: per-request memory/CPU/disk amplification, connection and upload caps | P2 | NOT STARTED |
 | CS-27 | Content-integrity model: end-to-end hash verification on read, corruption detection and repair policy | P2 | NOT STARTED |
+| CS-29 | Host-key rotation should be a compare-and-set on the expected previous fingerprint (`RotateHostKey` currently writes by id). A replayed admin rotation can restore an older pin; a stale TOFU dial cannot. P3. | P3 | NOT STARTED |
 | CS-28 | Wire the ADR-0013 publication fence into production: writer intents around physical publish + metadata commit, reader intents around resolve/gate/open (`consistency.OpenLive`), covering tree-layout GET/HEAD/Range, DAV PUT/COPY/MOVE, uploads, share uploads and thumbnails. Until then the tree profile carries SEC-023 and is not production-ready for the scan-verdict binding class. | P0 (tree profile) | NOT STARTED |
 | PQC-01 | PQC and cryptographic agility implementation program (Owner approved D1–D7). **D1 done**: Go 1.27.0 floor, 1.27.4 toolchain, golden compatibility suite merged. ADRs 0025–0029 proposed for D2/D3/B/C/D/D5. | P1 | DESIGNING |
 

@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. Current search indexing and backfill still open bytes without a verdict check; only query-time filtering exists (SEC-011/CS-10). Do not read this ADR as a current guarantee.
 - **Related:** ADR-0017 (search posture), ADR-0018, ADR-0021, CS-10
 
 ## Context

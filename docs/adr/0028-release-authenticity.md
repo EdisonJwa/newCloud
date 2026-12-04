@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. `SHA256SUMS` is unsigned today.
 - **Related:** ADR-0025, ADR-0026, PQC-D
 
 ## Context

@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. No renewal format or timestamping exists yet.
 - **Related:** ADR-0026, ADR-0025, PQC-C
 
 ## Context

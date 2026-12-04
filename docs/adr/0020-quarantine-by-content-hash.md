@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. Current code releases by writing a synthetic `clean` record with `Engine: admin-release`; there is no case table or evidence store. Do not read this ADR as a current guarantee.
 - **Related:** ADR-0018 (content-security lifecycle), ADR-0013 (operation consistency), CS-03
 
 ## Context

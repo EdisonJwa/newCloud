@@ -20,24 +20,30 @@ import (
 	"strings"
 )
 
-// required are the tests whose PASS event must appear. Parent tests are required too: a subtest
-// passing while its parent failed is not a state anyone should accept.
-var required = []string{
-	"TestPGConformance",
-	"TestPGConformance/ContentScans",
-	"TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected",
-	"TestPGMigration0027UpgradesWithExistingData",
-	"TestPGMigration0028HostKeyUpgrade",
-	"TestPGScanEnqueueIsAtomicWithThePublish",
-	"TestPGResetBlobScanOnAMissingRowIsNotAnError",
-	"TestPGVerdictDoesNotFollowAConcurrentOverwrite",
-	"TestPGAuditFailureRollsBackThePublishAndItsScan",
-	"TestPGApplicationRoleCanUseContentScans",
-	"TestPGJobDedupeCollapsesRepeatedEnqueues",
-	"TestLiveClamdDetectsEICAR",
-	"TestLiveClamdClassifiesTheDaemonsSizeLimit",
-	"TestLiveClamAVQuarantinesEICARAcrossTheWritePaths",
-	"TestLiveClamAVQuarantinesThroughWebDAV",
+// required points each mandatory test at the package that must produce it. The package matters:
+// without it, a same-named stub in another selected package would satisfy the name, and a test
+// that exists in two packages could pass in the wrong one.
+type requiredTest struct {
+	name string
+	pkg  string // suffix of the go test -json Package field
+}
+
+var required = []requiredTest{
+	{"TestPGConformance", "/internal/store"},
+	{"TestPGConformance/ContentScans", "/internal/store"},
+	{"TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected", "/internal/store"},
+	{"TestPGMigration0027UpgradesWithExistingData", "/internal/store"},
+	{"TestPGMigration0028HostKeyUpgrade", "/internal/store"},
+	{"TestPGScanEnqueueIsAtomicWithThePublish", "/internal/store"},
+	{"TestPGResetBlobScanOnAMissingRowIsNotAnError", "/internal/store"},
+	{"TestPGVerdictDoesNotFollowAConcurrentOverwrite", "/internal/store"},
+	{"TestPGAuditFailureRollsBackThePublishAndItsScan", "/internal/store"},
+	{"TestPGApplicationRoleCanUseContentScans", "/internal/store"},
+	{"TestPGJobDedupeCollapsesRepeatedEnqueues", "/internal/store"},
+	{"TestLiveClamdDetectsEICAR", "/internal/av"},
+	{"TestLiveClamdClassifiesTheDaemonsSizeLimit", "/internal/av"},
+	{"TestLiveClamAVQuarantinesEICARAcrossTheWritePaths", "/internal/server"},
+	{"TestLiveClamAVQuarantinesThroughWebDAV", "/internal/server"},
 }
 
 // mandatoryPrefixes are the name families that may never skip. A skip is an environment claim:
@@ -45,9 +51,10 @@ var required = []string{
 var mandatoryPrefixes = []string{"TestPG", "TestLiveClam"}
 
 type event struct {
-	Action string
-	Test   string
-	Output string
+	Action  string
+	Package string
+	Test    string
+	Output  string
 }
 
 func main() {
@@ -81,6 +88,7 @@ func main() {
 // evaluate is main's logic without the exit calls, so the parser is testable.
 func evaluate(r io.Reader) (problems []string, optionalSkips int, err error) {
 	passed := map[string]bool{}
+	passedIn := map[string]string{}
 	skipped := map[string]bool{}
 	failed := map[string]bool{}
 	sc := bufio.NewScanner(r)
@@ -96,6 +104,7 @@ func evaluate(r io.Reader) (problems []string, optionalSkips int, err error) {
 		case "pass":
 			if ev.Test != "" {
 				passed[ev.Test] = true
+				passedIn[ev.Test] = ev.Package
 			}
 		case "fail":
 			if ev.Test != "" {
@@ -111,7 +120,8 @@ func evaluate(r io.Reader) (problems []string, optionalSkips int, err error) {
 		return nil, 0, fmt.Errorf("read json stream: %w", err)
 	}
 
-	for _, name := range required {
+	for _, req := range required {
+		name := req.name
 		if failed[name] {
 			problems = append(problems, "FAILED: "+name)
 			continue
@@ -122,6 +132,11 @@ func evaluate(r io.Reader) (problems []string, optionalSkips int, err error) {
 		}
 		if !passed[name] {
 			problems = append(problems, "NOT EXECUTED: "+name)
+			continue
+		}
+		if !strings.HasSuffix(passedIn[name], req.pkg) {
+			problems = append(problems, "WRONG PACKAGE: "+name+" ran in "+passedIn[name]+
+				", want a package ending in "+req.pkg)
 		}
 	}
 	for name := range skipped {

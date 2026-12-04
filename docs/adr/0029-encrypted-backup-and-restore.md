@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. Encrypted backup/restore is an operator practice today, not a verified product capability.
 - **Related:** ADR-0025, ADR-0026, deploy/backup/restore-drill.md, PQC D5
 
 ## Context

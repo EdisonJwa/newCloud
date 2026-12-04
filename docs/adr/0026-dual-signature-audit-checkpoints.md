@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. Current checkpoints are Ed25519-only; see ADR-0027 for renewal.
 - **Related:** ADR-0025, ADR-0027, PQC D2 / PQC-B
 
 ## Context

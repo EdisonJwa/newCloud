@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-04
+- **Implementation status:** This is a proposal. Scan generations are absent, and a rescan resets the row to `pending` (`ResetBlobScan`); last-verdict availability during re-evaluation is not implemented.
 - **Related:** ADR-0018, ADR-0020, CS-04
 
 ## Context

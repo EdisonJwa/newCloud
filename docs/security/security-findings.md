@@ -365,6 +365,7 @@ An APPROVE in the code-review dimension does not imply any of the others.
 | 3 | **APPROVE** | none | Covered the change set up to `b5868d8` |
 | 4 | **REJECT** | 1 P1 (WebDAV still gated then opened by path) | Fixed in `internal/contentgate`; SEC-022 corrected |
 | 5 | **APPROVE** | none | SEC-020, SEC-021, SEC-022 all accepted as they stand |
+| 6 | **APPROVE WITH CONDITIONS** | 1 condition: SEC-023 must stay open (tree-layout binding) | Accepted — SEC-023 is recorded OPEN, production NO-GO. Nits: evidence tool now requires package identity; ADRs carry an explicit "proposal, not current behaviour" line; rotation CAS tracked as CS-29 |
 
 Round 4 is the reason the process is worth its cost: the first SEC-022 fix covered the server's
 byte routes and left the sync surface — the one desktop clients use — with the same race. A review

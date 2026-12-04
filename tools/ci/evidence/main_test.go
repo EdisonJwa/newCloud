@@ -5,19 +5,25 @@ import (
 	"testing"
 )
 
-// allRequired returns a JSON stream in which every required test passes.
+// eventLine renders one go test -json event for a package-suffixed test name.
+func eventLine(action, pkgSuffix, test string) string {
+	return `{"Action":"` + action + `","Package":"github.com/EdisonJwa/newCloud` + pkgSuffix +
+		`","Test":"` + test + `"}` + "\n"
+}
+
+// allRequired returns a JSON stream in which every required test passes in its package.
 func allRequired() string {
 	var b strings.Builder
-	for _, name := range required {
-		b.WriteString(`{"Action":"pass","Test":"` + name + `"}` + "\n")
+	for _, req := range required {
+		b.WriteString(eventLine("pass", req.pkg, req.name))
 	}
 	return b.String()
 }
 
 func TestEvaluateAcceptsACompleteRun(t *testing.T) {
 	stream := allRequired() +
-		`{"Action":"skip","Test":"TestS3NeedsCredentials"}` + "\n" +
-		`not json at all` + "\n"
+		eventLine("skip", "/internal/blob/s3", "TestS3NeedsCredentials") +
+		"not json at all\n"
 	problems, optional, err := evaluate(strings.NewReader(stream))
 	if err != nil {
 		t.Fatal(err)
@@ -31,16 +37,13 @@ func TestEvaluateAcceptsACompleteRun(t *testing.T) {
 }
 
 func TestEvaluateRejectsAMissingMandatoryTest(t *testing.T) {
-	stream := allRequired()
-	// Remove one required PASS by rebuilding the stream without it.
 	var b strings.Builder
-	for _, name := range required {
-		if name == "TestLiveClamdDetectsEICAR" {
+	for _, req := range required {
+		if req.name == "TestLiveClamdDetectsEICAR" {
 			continue
 		}
-		b.WriteString(`{"Action":"pass","Test":"` + name + `"}` + "\n")
+		b.WriteString(eventLine("pass", req.pkg, req.name))
 	}
-	_ = stream
 	problems, _, err := evaluate(strings.NewReader(b.String()))
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +54,8 @@ func TestEvaluateRejectsAMissingMandatoryTest(t *testing.T) {
 }
 
 func TestEvaluateRejectsAMandatorySkipEvenWhenItAlsoPassed(t *testing.T) {
-	stream := allRequired() + `{"Action":"skip","Test":"TestPGConformance/ContentScans/CountsReflectState"}` + "\n"
+	stream := allRequired() +
+		eventLine("skip", "/internal/store", "TestPGConformance/ContentScans/CountsReflectState")
 	problems, _, err := evaluate(strings.NewReader(stream))
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +66,7 @@ func TestEvaluateRejectsAMandatorySkipEvenWhenItAlsoPassed(t *testing.T) {
 }
 
 func TestEvaluateRejectsAMandatorySkipOutsideTheRequiredList(t *testing.T) {
-	stream := allRequired() + `{"Action":"skip","Test":"TestPGCleanup"}` + "\n"
+	stream := allRequired() + eventLine("skip", "/internal/store", "TestPGCleanup")
 	problems, _, err := evaluate(strings.NewReader(stream))
 	if err != nil {
 		t.Fatal(err)
@@ -75,5 +79,31 @@ func TestEvaluateRejectsAMandatorySkipOutsideTheRequiredList(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("a skipped TestPG* test was accepted: %v", problems)
+	}
+}
+
+// TestEvaluateRejectsTheRightTestInTheWrongPackage: the same name in another selected package is
+// not evidence that the required package ran it.
+func TestEvaluateRejectsTheRightTestInTheWrongPackage(t *testing.T) {
+	var b strings.Builder
+	for _, req := range required {
+		if req.name == "TestPGConformance" {
+			continue
+		}
+		b.WriteString(eventLine("pass", req.pkg, req.name))
+	}
+	b.WriteString(eventLine("pass", "/internal/av", "TestPGConformance"))
+	problems, _, err := evaluate(strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range problems {
+		if strings.Contains(p, "WRONG PACKAGE: TestPGConformance") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a same-named test in the wrong package was accepted: %v", problems)
 	}
 }
