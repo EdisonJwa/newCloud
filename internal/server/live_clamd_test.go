@@ -13,9 +13,11 @@ package server_test
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -195,3 +197,147 @@ func TestLiveClamAVQuarantinesThroughWebDAV(t *testing.T) {
 
 // eicarText is the standard harmless antivirus test string.
 const eicarText = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+
+// TestLiveClamAVQuarantinesThroughTus drives the tus path against the real daemon: creation,
+// PATCH, real worker, then the read gate. The in-memory tests prove the enqueue; this proves the
+// bytes the daemon judged are the ones the tus path published.
+func TestLiveClamAVQuarantinesThroughTus(t *testing.T) {
+	h, w := liveClamd(t)
+
+	create := h.do(http.MethodPost, "/api/files/tus", nil, map[string]string{
+		"Tus-Resumable": "1.0.0",
+		"Upload-Length": fmt.Sprint(len(eicarText)),
+		"Upload-Metadata": tusMetadata(map[string]string{
+			"filename": "eicar-tus.txt", "destination": "",
+		}),
+	})
+	create.Body.Close()
+	if create.StatusCode != http.StatusCreated {
+		t.Fatalf("tus create: %d", create.StatusCode)
+	}
+	location := create.Header.Get("Location")
+	if location == "" {
+		t.Fatal("tus create returned no Location")
+	}
+	patch := h.do(http.MethodPatch, location, strings.NewReader(eicarText), map[string]string{
+		"Tus-Resumable": "1.0.0",
+		"Upload-Offset": "0",
+		"Content-Type":  "application/offset+octet-stream",
+	})
+	patch.Body.Close()
+	if patch.StatusCode != http.StatusNoContent && patch.StatusCode != http.StatusCreated {
+		t.Fatalf("tus patch: %d", patch.StatusCode)
+	}
+
+	// Before the real scan the default posture refuses.
+	resp := h.do(http.MethodGet, "/api/files/download?path=eicar-tus.txt", nil, nil)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("tus upload was downloadable before a verdict")
+	}
+
+	drain(t, w)
+	sum := sha256.Sum256([]byte(eicarText))
+	if err := h.meta.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		rec, rerr := tx.BlobScan(ctx, sum)
+		if rerr != nil {
+			return rerr
+		}
+		if rec.State != store.ScanInfected {
+			t.Fatalf("tus content verdict = %q, want infected", rec.State)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = h.do(http.MethodGet, "/api/files/download?path=eicar-tus.txt", nil, nil)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("tus upload was downloadable after the real daemon detected it")
+	}
+}
+
+// TestLiveClamAVQuarantinesOnTheTreeLayout runs the same end-to-end with the path-addressed layout,
+// which reaches the scanner through the node reader rather than a blob address.
+func TestLiveClamAVQuarantinesOnTheTreeLayout(t *testing.T) {
+	addr := os.Getenv("TEST_CLAMD_ADDR")
+	if addr == "" {
+		if os.Getenv("REQUIRE_INTEGRATION") != "" {
+			t.Fatal("REQUIRE_INTEGRATION is set but TEST_CLAMD_ADDR is empty: the tree-layout " +
+				"live gate would skip")
+		}
+		t.Skip("TEST_CLAMD_ADDR not set")
+	}
+	h := harnessOnTuned(t, "tree", func(c *config.Config) {
+		c.AV.Enabled = true
+		c.AV.UnscannedAccess = "deny"
+		c.AV.OversizeAccess = "deny"
+	}, func(d *server.Deps) {
+		d.Gate = av.NewGate(d.Meta, av.Policy{
+			Enabled: true, OnUnscanned: av.AccessDeny, OnOversize: av.AccessDeny,
+		})
+	})
+	w := worker.New(h.meta, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w.WithAntivirus(av.NewClamd(addr, 60*time.Second), 100<<20)
+	w.WithNodeContent(server.NewContentReader(h.content, server.PathOfNodeForIndex(h.meta)))
+
+	mb := multipartBody(t, "", "eicar-tree.txt", eicarText)
+	resp := h.do(http.MethodPost, "/api/files/upload", mb,
+		map[string]string{"Content-Type": "multipart/form-data; boundary=" + mb.Boundary()})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload: %d", resp.StatusCode)
+	}
+	drain(t, w)
+
+	sum := sha256.Sum256([]byte(eicarText))
+	if err := h.meta.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		rec, rerr := tx.BlobScan(ctx, sum)
+		if rerr != nil {
+			return rerr
+		}
+		if rec.State != store.ScanInfected {
+			t.Fatalf("tree-layout verdict = %q, want infected", rec.State)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = h.do(http.MethodGet, "/api/files/download?path=eicar-tree.txt", nil, nil)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("tree-layout infected file was downloadable")
+	}
+}
+
+// TestLiveClamAVZIPPreflightUsesTheScanVerdict: a ZIP is a way to take many bytes at once, so the
+// archive preflight must consult the same verdicts. Before the real scan the request is refused
+// with 423; after the daemon detects the file, the archive must never contain it.
+func TestLiveClamAVZIPPreflightUsesTheScanVerdict(t *testing.T) {
+	h, w := liveClamd(t)
+	h.mkdir(t, "zipbox")
+	mb := multipartBody(t, "zipbox", "eicar-zip.txt", eicarText)
+	resp := h.do(http.MethodPost, "/api/files/upload", mb,
+		map[string]string{"Content-Type": "multipart/form-data; boundary=" + mb.Boundary()})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload: %d", resp.StatusCode)
+	}
+
+	zipURL := "/api/files/zip?path=" + url.QueryEscape("zipbox")
+	resp = h.do(http.MethodGet, zipURL, nil, nil)
+	pre := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusLocked {
+		t.Fatalf("ZIP before the verdict = %d (%s), want 423", resp.StatusCode, pre)
+	}
+
+	drain(t, w)
+
+	resp = h.do(http.MethodGet, zipURL, nil, nil)
+	post := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK && strings.Contains(post, "EICAR") {
+		t.Fatal("the archive contains the quarantined file")
+	}
+}

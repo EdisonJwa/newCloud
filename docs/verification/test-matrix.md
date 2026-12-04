@@ -79,10 +79,11 @@ change (SEC-012 through SEC-016).
 1. **~~PostgreSQL runtime~~ — CLOSED 2026-12-04.** CI run 47265235367 executed migration `0027`,
    the full conformance suite including `ContentScans`, the reset bug (SEC-019), and the
    lifecycle's atomicity/rollback/permission cases against PostgreSQL 17. Evidence quoted below.
-2. **Real clamd — PARTIAL.** CI run 47265235367 detected EICAR with a real daemon and quarantined
-   it over REST and WebDAV. Still unexercised against the live daemon: the **tus** and **legacy
-   resumable** publish paths, the **drop-box** path, **COPY**, **versions**, **previews** and **ZIP**
-   downloads (all covered in-memory with a fake scanner), and the **tree** layout.
+2. **Real clamd — PARTIAL.** A real daemon detects EICAR and quarantine holds over REST, WebDAV,
+   **tus**, the **tree layout**, and the **ZIP preflight** (the archive is refused while pending and
+   never contains the quarantined file). Still unexercised against the live daemon: the **legacy
+   resumable** publish path, the **drop-box** path, **COPY**, **versions** and **previews** (all
+   covered in-memory with a fake scanner).
 3. **Real object storage.** S3 backend remains fake/moto-tested only.
 4. **Real Nextcloud clients.** No desktop/Android/iOS run was performed; the matrix in
    `docs/guides/nextcloud-clients.md` is protocol-level, not device-level.
