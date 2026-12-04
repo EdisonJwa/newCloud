@@ -213,6 +213,12 @@ jobs:
       - name: typecheck
         working-directory: web
         run: pnpm typecheck
+
+      - name: client unit tests
+        # The upload protocol, fingerprint, resume, checksum and queue logic run under Node's test
+        # runner. Typecheck proves they compile; these prove they behave.
+        working-directory: web
+        run: pnpm test
       - name: contrast meets WCAG AA
         # The colour claim is measured, not asserted by eye.
         working-directory: web

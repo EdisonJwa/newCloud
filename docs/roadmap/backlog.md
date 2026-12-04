@@ -48,8 +48,9 @@ the database and daemon it targets here.
 
 ### CS-01 — Migrate the web client to tus
 
-- **Priority:** P0. **Status:** NOT STARTED.
-- **Evidence:** `web/src/api.ts` calls `/api/files/uploads`; `api-types.ts` marks it DEPRECATED and
+- **Priority:** P0. **Status:** VERIFYING — implemented on `integration/cs01-tus` (draft PR #2),
+  CI green including 55 client tests and the embedded-bundle check. Browser E2E UNVERIFIED.
+- **Evidence:** `web/src/api.ts` called `/api/files/uploads`; `api-types.ts` marks it DEPRECATED and
   the server's tus implementation is complete (`internal/server/tus.go`).
 - **Problem:** the browser uses the protocol the server is retiring; parallel/resumable uploads are
   already implemented server-side but unused by the shipped UI.
@@ -63,8 +64,10 @@ the database and daemon it targets here.
 - **Depends on:** none. **Complexity:** M.
 - **Security/migration:** no schema change; legacy routes stay until their deprecation window closes
   and remaining consumers are verified — do not remove them because the new path exists.
-- **Acceptance:** no production call to `/api/files/uploads`; reload/restart resume proven in a real
-  browser E2E; checksum mismatch test; legacy route answers `410` only after the window.
+- **Acceptance:** no production call to `/api/files/uploads` by default; reload/restart resume
+  proven in a real browser E2E; checksum mismatch test; legacy route answers `410` only after the
+  window. The default path is now tus and the unit/server tests are green, but the **browser E2E is
+  still outstanding**, so this item is not ACCEPTED.
 - **Verification:** browser E2E, not typecheck or a screenshot.
 
 ### CS-03 — Quarantine namespace (ADR before code)
