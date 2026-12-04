@@ -14,7 +14,7 @@ Anything that needs them is marked UNVERIFIED and remains an acceptance blocker.
 | `go vet ./...` | PASS at baseline; final run below |
 | `go test ./internal/store ./internal/storetest ./internal/worker ./internal/av` | PASS (436 tests at the intermediate checkpoint) |
 | `go test ./internal/config ./internal/server ./internal/dav` | PASS (865 tests at the intermediate checkpoint) |
-| `go test ./... -count=1` | **PASS — 1,870 tests in 56 packages** (final, after the reviewer's findings were fixed) |
+| `go test ./... -count=1` | **PASS — 1,870 tests in 56 packages** (final). Commit `e8b5f06`'s message says 1,869: that number was inferred before the last run and is wrong; this table is the authoritative count. |
 | `go test -race ./internal/av ./internal/worker ./internal/store ./internal/dav -count=1` | PASS — 684 tests |
 | `go test -race ./internal/server -count=1` | PASS — 555 tests |
 | `go vet ./...` | PASS (final) |
