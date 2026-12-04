@@ -424,7 +424,7 @@ func TestPGAuditFailureRollsBackThePublishAndItsScan(t *testing.T) {
 		ownerID).Scan(&rootID); err != nil {
 		t.Fatalf("root: %v", err)
 	}
-	blobID := newBlob(t, owner)
+	blobID := uuid.New()
 	var sum [32]byte
 	sum[0] = 0x61
 	if _, err := owner.Exec(ctx,

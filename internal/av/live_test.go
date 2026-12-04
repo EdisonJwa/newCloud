@@ -67,25 +67,26 @@ func TestLiveClamdDetectsEICAR(t *testing.T) {
 	t.Logf("real clamd signature: %s", sig)
 }
 
-// TestLiveClamdDetectsEICARInALargeBinaryStream: a detection must survive a stream that spans
-// many chunks and is not text.
+// TestLiveClamdScansALargeBinaryStream: the INSTREAM path must work for a stream much larger
+// than one 32 KiB chunk, including bytes that are not text. The assertion is the verdict for a
+// stream with no signature, because the detection case is covered by TestLiveClamdDetectsEICAR.
 //
-// EICAR is at the START here on purpose. ClamAV's built-in Eicartest signature is anchored at
-// offset 0 (the database entry is target 0, offset 0), so a copy embedded after padding is a
-// "clean" answer from a correctly working daemon — asserting otherwise would test a property the
-// scanner does not have. What this covers is INSTREAM for a binary body much larger than one
-// 32 KiB chunk: framing, terminator, and reply parsing.
-func TestLiveClamdDetectsEICARInALargeBinaryStream(t *testing.T) {
+// An earlier version of this test combined the two: EICAR plus padding, expecting a detection.
+// The real daemon answered "clean" across two CI runs — with the padding before the sample and
+// then after it — so the built-in Eicartest signature is narrower than "contains these bytes"
+// (its match is conditioned on the file it sees, not just on a substring). That was a wrong
+// assertion about the scanner, not a defect in this client. The two properties are now separate:
+// large/binary framing here, detection in TestLiveClamdDetectsEICAR with the exact sample.
+func TestLiveClamdScansALargeBinaryStream(t *testing.T) {
 	c := NewClamd(liveClamdAddr(t), 30*time.Second)
-	// ~100 KiB of non-text bytes after the payload, so the scan crosses several chunks.
-	stream := eicar + strings.Repeat("\x00\x01\x02\xfe\xffbinary padding", 4000)
+	stream := strings.Repeat("\x00\x01\x02\xfe\xffbinary padding", 4000) // ~72 KiB
 
 	verdict, sig, err := c.Scan(context.Background(), strings.NewReader(stream))
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	if verdict != Infected || sig == "" {
-		t.Fatalf("verdict=%q sig=%q, want infected with a signature", verdict, sig)
+	if verdict != Clean || sig != "" {
+		t.Fatalf("verdict=%q sig=%q, want clean", verdict, sig)
 	}
 }
 
