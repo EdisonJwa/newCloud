@@ -20,6 +20,12 @@ Anything that needs them is marked UNVERIFIED and remains an acceptance blocker.
 | `go vet ./...` | PASS (final) |
 | `gofmt -l cmd internal` | No output (final) |
 
+CS-01 (tus client): `pnpm typecheck`, `pnpm test` (55 tests), `pnpm i18n`, `pnpm contrast`,
+`pnpm gen:api:check`, `pnpm build` and the embedded-bundle check are green in the `web` CI job.
+Browser E2E is **UNVERIFIED**: no Playwright package exists in this environment and no demo server
+was running; the manual procedure is in the CS-01 handoff. The legacy `/api/files/uploads` path is
+still present behind the protocol switch and has not been retired.
+
 A Windows CI run failed once in `TestWebDAVFavoriteIsALiveProperty` with `store: not found`. It did
 not reproduce in 20 local runs, 10 race-detector runs, or a CI rerun, but inspection found a real
 race in the in-memory store: `AddUser` wrote outside the transaction lock, so a commit could erase a
