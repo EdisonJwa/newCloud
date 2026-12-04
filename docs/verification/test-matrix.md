@@ -90,6 +90,19 @@ change (SEC-012 through SEC-016).
 7. **Performance.** No benchmark of the gate's extra resolve+verdict lookup per read, nor of scan
    backlog at scale.
 
+## Status dimensions
+
+Kept separate because they answer different questions; an APPROVE in one is not evidence for
+another.
+
+| Dimension | Status (2026-12-04) | Basis |
+| --- | --- | --- |
+| Implementation | COMPLETE for SEC-001…022, CS-02 gate, SFTP pinning | source + tests in this tree |
+| Code review | APPROVED (round 3) | independent reviewer, no blocking findings |
+| Runtime verification | **PARTIAL** | local in-memory runs plus CI PostgreSQL/live clamd; the CI evidence must be attached before this moves to VERIFIED |
+| Integration acceptance | **PENDING** | no real desktop/mobile client run; CS-14 owns it |
+| Production readiness | **NO-GO** | see below |
+
 ## Production readiness verdict
 
 **CONDITIONAL — NO-GO until items 1 and 2 are executed.**

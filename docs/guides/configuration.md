@@ -183,6 +183,30 @@ Because the scan is asynchronous, a file is visible in listings before it is rea
 trade for not making every upload wait on a daemon: the unavailable window is explicit (`423`) and
 auditable, rather than a silent pass.
 
+Scanning is **off by default**. With it off, no verdict is consulted for unscanned content — the
+server behaves as it did before the lifecycle existed — but a verdict already recorded as `infected`
+still blocks its bytes: disabling the scanner stops new detections, it does not erase old ones.
+
+## `mounts`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Turn on `/api/mounts` and the virtual resolution below mount points. |
+| `secret_file` | (empty) | Hex-encoded 32-byte key that encrypts mount credentials at rest. Required when enabled. |
+| `allow_user_mounts` | `false` | Let non-administrators create mounts in their own tree. |
+| `deny_private_addresses` | `true` | Refuse user-created mounts that resolve to loopback/link-local/private space. Administrator-created mounts are exempt. |
+| `timeout_seconds` | `0` (service default 30) | Bound on one mount round trip. |
+| `max_list_entries` | `0` (service default 5000) | One remote listing is fetched whole; above this it is refused rather than truncated. |
+| `max_file_bytes` | `0` | Cap for one file written into a mount; `0` means use `limits.max_file_bytes`. |
+| `allowed_schemes` | `[webdav, ftp, sftp]` | Schemes a mount may use. `smb` is accepted by the schema but has no provider in this build. |
+| `sftp_trust_on_first_use` | `false` | When false (the secure default), an SFTP mount must carry the remote's host-key fingerprint (`host_key` at creation). When true, the first connection's key is recorded and audited as `mount.host_key.trusted`. Either way, a remote presenting a different key is refused with `409 host_key_mismatch` and is never retried. |
+
+An SFTP host-key fingerprint is an OpenSSH `SHA256:` string; obtain one with
+`ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -`. An administrator can rotate the pin with
+`PUT /api/mounts/{id}/host-key`, which records the old and new fingerprint and the reason in the
+audit chain. Mounts created before pinning existed are refused after upgrade until pinned — the
+secure default, at the cost of one operator step per SFTP mount.
+
 ## `search`
 
 Content search is **optional and off by default** (core-scope §7.2, [ADR-0017](../adr/0017-search-engine-posture.md)).

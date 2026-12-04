@@ -312,7 +312,7 @@ mount point. What it deliberately does not do:
 | **ZIP of a mount is refused** | The archive builder budget-proves completeness over a metadata walk; a remote walk cannot promise completeness cheaply, and a silently-truncated archive is worse than a refusal. |
 | **Chunked uploads target local storage only** | Their staging/recovery design is local-disk-shaped; a single-request upload streams into a mount. |
 | **FTP has no Range** | The provider reads whole entities; the routes advertise `Accept-Ranges: none`. WebDAV remotes pass Range through at the HTTP layer. |
-| **Host keys are not pinned for SFTP** | The client accepts any host key (a mount trusts the network it was pointed at). Recording and checking the key at creation is future work. |
+| **SFTP requires a pinned host key** | The pin is an OpenSSH `SHA256:` fingerprint, given at creation (`host_key`) or captured once under `mounts.sftp_trust_on_first_use` and audited. A mismatch is refused and never retried. There is no `known_hosts` file support and no automatic reconciliation after a legitimate remote key change: an administrator rotates the pin with `PUT /api/mounts/{id}/host-key`. Existing unpinned mounts stop working after upgrade until pinned. |
 | **`192.168.x` remotes for user-created mounts** | Refused by the SSRF guard when `deny_private_addresses` is on (the default); administrator-created mounts are exempt. |
 
 Credentials are AES-256-GCM encrypted under `mounts.secret_file`; the plaintext never

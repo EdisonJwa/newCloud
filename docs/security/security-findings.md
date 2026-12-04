@@ -30,6 +30,9 @@ a weaker guarantee remains and is stated), **OPEN**, **REFUTED**.
 | SEC-017 | Low | Server-side COPY (JSON batch and WebDAV) published a new node with no scan job. Same-hash copies inherit the verdict, but content with no verdict stayed unscanned forever under `unscanned_access: allow`. Found by the independent reviewer. | FIXED |
 | SEC-018 | Low | The require-password policy accepted a whitespace-only password on share creation. Found during remediation of SEC-007/008. | FIXED |
 | SEC-019 | High | `ResetBlobScan` on PostgreSQL returned `ErrNotFound` for a hash with no verdict row, while the in-memory backend and the conformance suite require `(false, nil)`. Admin rescan of content uploaded before scanning was enabled — the case the endpoint exists for — answered 404 and queued nothing. Found by the independent reviewer on the second pass; the PostgreSQL half of the conformance suite does not run in this environment. | FIXED |
+| SEC-020 | High | The SFTP client used `ssh.InsecureIgnoreHostKey()`: any host answering on a mount's address received its username and password and could serve arbitrary bytes. Key exchange protects the channel, not the far end's identity. Found by the Project Owner review (P0 4.1). | FIXED |
+| SEC-021 | High | A known infection became readable when `antivirus.enabled` was false: the gate short-circuited on `!Policy.Enabled` and was not even wired. Disabling the scanner must stop new verdicts, not erase existing ones. Found by the P0 4.2 invariant investigation. | FIXED |
+| SEC-022 | High | Read-gate versus content-open race: the gate checked the node's content address, then the read path opened **by path** and the content store re-resolved it. An overwrite in between served a new, unscanned revision under the old verdict. Found by the P0 4.2 invariant investigation. | FIXED |
 
 ## Evidence and fixes
 
@@ -240,6 +243,62 @@ match would undo the prefix-detection fix (a prefix never hashes to the full dig
 failure mode is fail-closed — an old address marked infected that stays infected. Sticky
 quarantine is the safe direction.
 
+## P0 remediation and invariant investigation (2026-12-04, Project Owner directive)
+
+### SEC-020 — SFTP accepted any host key
+
+`internal/external/sftp.go` passed `ssh.InsecureIgnoreHostKey()`. The mount's username and password
+therefore went to whatever answered on the endpoint's address, and the "remote" could return arbitrary
+bytes that the server then served under its own authorization. Hybrid or strong key exchange does not
+compensate: it protects the channel to an unauthenticated party.
+
+Fix: `migrations/0028_mount_host_key.sql` adds `mounts.host_key` (an OpenSSH `SHA256:...`
+fingerprint). `external.DialOptions` carries the pin and an optional TOFU capture callback;
+`DialSFTP` builds an `ssh.HostKeyCallback` that compares fingerprints in constant time and returns
+`ErrHostKeyMismatch` on a mismatch and `ErrHostKeyRequired` when unpinned under the default policy.
+`mounts.sftp_trust_on_first_use` defaults to **false**; the explicit opt-in records the first
+connection's key and audits `mount.host_key.trusted`. Rotation is
+`PUT /api/mounts/{id}/host-key` (administrator-only, audited with old and new fingerprints and the
+reason). Regressions: `TestSFTPRefusesAMismatchedHostKey`, `TestSFTPRefusesAnUnpinnedMount`,
+`TestSFTPTrustOnFirstUseCapturesTheKey`, `TestMountHostKeyRotationIsAdminOnly`,
+`TestSFTPMountWithoutAHostKeyIsRefused`; the pin persists on both store backends
+(`TestConformance/Mounts`).
+
+Residual: existing unpinned mounts are refused after upgrade until an operator pins them or opts
+into TOFU; that is the intended secure default and is documented in
+`docs/guides/configuration.md`.
+
+### SEC-021 / SEC-022 — two lifecycle invariants that did not hold
+
+Both came from the P0 4.2 hypothesis list and were confirmed by reading the source, not assumed:
+
+1. **A detection stopped blocking when scanning was disabled.** `Gate.AllowHash` returned nil
+   whenever `Policy.Enabled` was false, and `main.go` only constructed a gate when
+   `antivirus.enabled` was true. Turning the scanner off un-quarantined every known-infected byte.
+   Fix: the gate is always wired; a recorded `infected` is refused **before** the posture is
+   consulted. Unscanned content still follows the configured policy, so "no scanner, no wait"
+   remains true for content nobody judged. Regression:
+   `TestGateStillBlocksAKnownInfectionWhenScanningIsDisabled`.
+
+2. **The gate checked one address and the open could deliver another.** Every read path called
+   `Gate.AllowNode` (which resolves the node's current blob hash) and then opened by *path*, which
+   the content store re-resolved. An overwrite in the window served a new, unscanned revision under
+   the old verdict. Fix: `openGatedContent` resolves the address once, gates it, and opens that
+   address; `blobstore.Open` honours an explicit `Hash` as the identity while a path-only open still
+   follows the path. The tree layout has no addressable version, so after opening it re-reads the
+   node's address and closes the handle (answering `423`) if it changed. Applied to API download,
+   content origin, shared content, share download, both thumbnail routes and ZIP. Regressions:
+   `TestOpenWithAnExplicitAddressServesThatAddress` plus the existing content-missing and AV
+   lifecycle suites.
+
+Hypotheses investigated and found already sound: hash-bound scanning (the scanner re-hashes what it
+consumed; `clean` requires count + digest), monotonic verdicts across both backends, stale-job
+overwrite (an `infected` cannot be replaced; a late clean cannot erase it), release versus rescan
+(reset refuses `infected`), impersonation via deduplication (a verdict is about bytes, and identical
+bytes have identical verdicts by construction), and pre-existing unscanned content (denied by
+default, adopted by admin rescan). Not solved here and listed as CS-04: engine/signature epochs, so a
+signature update still does not automatically re-evaluate clean content.
+
 ## Traceability: finding → implementation → regression test
 
 Every row was checked by grepping the cited symbol and running the cited test in the final suite.
@@ -266,6 +325,9 @@ No finding is closed on the strength of a configuration key or an API existing.
 | SEC-017 | `server/transfer.go`, `dav/move.go` COPY enqueue | `TestBatchCopyRequeuesUnscannedContent`, `TestBatchCopyInheritsACleanVerdict` |
 | SEC-018 | `server/shares.go` trimmed blank-password checks | `TestSharePolicyRejectsABlankPassword`, `TestSharePolicyCannotBeClearedByEmptyPassword` |
 | SEC-019 | `internal/store/scan_pg.go` (`ErrNotFound` → `(false, nil)`), `server/admin_av.go` tolerance | `TestAdminRescanAdoptsContentWithNoVerdict`; PG half of the conformance suite when `TEST_DATABASE_URL` is set |
+| SEC-020 | `migrations/0028`, `internal/external/sftp.go`, `internal/mount/service.go`, `internal/server/mounts.go` | `TestSFTPRefusesAMismatchedHostKey`, `TestSFTPRefusesAnUnpinnedMount`, `TestSFTPTrustOnFirstUseCapturesTheKey`, `TestSFTPMountWithoutAHostKeyIsRefused`, `TestMountHostKeyRotationIsAdminOnly` |
+| SEC-021 | `internal/av/gate.go`, `cmd/newcloud/main.go` | `TestGateStillBlocksAKnownInfectionWhenScanningIsDisabled` |
+| SEC-022 | `internal/server/files.go` (`openGatedContent`), `internal/storage/blobstore/blobstore.go` | `TestOpenWithAnExplicitAddressServesThatAddress`; `TestAMissingContentFileIsReportedAsStorageDamage` and the AV lifecycle suite |
 
 ## Status dimensions
 
