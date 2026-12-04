@@ -1,7 +1,9 @@
 # ADR-0018: Content-security verdicts keyed by content hash
 
-- **Status:** Proposed (implementation landed 2026-12-04; independent review returned REJECT, the
-  blocking findings were fixed, and a second review is pending)
+- **Status:** Proposed — implementation complete, code review APPROVED (round 3, 2026-12-04),
+  runtime verification PARTIAL, integration acceptance PENDING, production readiness NO-GO.
+  The decision is not accepted until PostgreSQL and a live clamd have run in CI
+  (`docs/verification/test-matrix.md`).
 - **Date:** 2026-12-04
 - **Supersedes:** the implicit "asynchronous scan with no read gate" design in the M5 note
 - **Related:** ADR-0003 (storage layouts), ADR-0004 (metadata store), ADR-0013 (operation consistency)

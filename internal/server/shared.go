@@ -20,7 +20,6 @@ import (
 	"strconv"
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
-	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
 )
 
@@ -203,10 +202,6 @@ func (s *Server) handleSharedContent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
-	if !s.contentAllowed(w, r, node) {
-		return
-	}
-
 	// Content is addressed by (owner, path). Reconstruct the path from the owner's root so
 	// this handler can stream without knowing the caller's namespace.
 	rel, perr := s.pathOfNode(r.Context(), node.OwnerID, node.ID)
@@ -215,9 +210,8 @@ func (s *Server) handleSharedContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rc, err := s.deps.Content.Open(r.Context(), layout.Node{
-		Owner: node.OwnerID.String(), Path: rel,
-	})
+	// Gate and open in one step: the handle must refer to the bytes whose verdict was checked.
+	rc, err := s.openGatedContent(r.Context(), node.OwnerID, node, rel)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return

@@ -7,10 +7,23 @@ external-storage audit consistency, and the access-control edges those touch. Th
 `d14ada04e80ee5d6fe73d3bdccba100e5b57e628`; findings and fixes are in
 [security-findings.md](security-findings.md).
 
-Out of scope for this pass: cryptographic review of the audit chain, OIDC implementation review,
-the thumbnail decoder sandbox, and a full IDOR sweep. Prior reviews exist in
-`docs/reference/review-2026-10-24.md`; their claims were not re-litigated here unless they touched
-the files above.
+Out of scope for this pass, and **not to be treated as accepted because Phase 0 was reviewed**:
+
+| Area | Why it was excluded | Where it is tracked |
+| --- | --- | --- |
+| IDOR/BOLA sweep | Phase 0 covered the routes it changed; a systematic sweep of every id-addressed route and every cross-namespace read is separate work. The route-coverage guard (`TestIDORTableCoversEveryIdRoute`) proves every id route has *a* case or a written exemption, not that every case is exhaustive. | CS-21 |
+| Cross-namespace authorization | Team Spaces do not exist yet as a first-class namespace; the current creator-bound space inherits personal-tree authorization. | CS-06 (design), CS-21 |
+| OIDC and session lifecycle | Only touched where content routes depend on it. Discovery, JWKS rotation, back-channel logout, session fixation and token replay were not re-audited. | CS-22 |
+| Audit cryptography | Hash chain and Ed25519 anchors were not re-reviewed; the program's PQC workstream does the inventory. See `docs/research/pqc/`. | CS-23 |
+| Thumbnail and document-processing isolation | The decoder sandbox, resource limits and malformed-input behaviour were not audited. | CS-24 |
+| SSRF | The mount SSRF guard was read; a full review of every outbound request (webhooks, mail, search, S3, OIDC, mounts) was not performed. | CS-25 |
+| Resource exhaustion | No systematic review of memory/CPU/disk amplification per request. | CS-26 |
+| Content integrity | Blob corruption detection is covered by the scrub and the content-missing path, but a full integrity model (end-to-end hash verification on every read) was not audited. | CS-27 |
+| External storage trust boundaries | Mount semantics, credential handling and the new SFTP pin were reviewed narrowly; provider-specific trust is not accepted as a class. | CS-05 / CS-09 |
+| PQC and cryptographic agility | New research workstream; see `docs/research/pqc/`. | PQC-01 |
+
+Prior reviews exist in `docs/reference/review-2026-10-24.md`; their claims were not re-litigated
+here unless they touched the files above.
 
 ## Method
 

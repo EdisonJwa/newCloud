@@ -24,7 +24,6 @@ import (
 	"strings"
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
-	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
 	"github.com/EdisonJwa/newCloud/internal/thumbnail"
 	"github.com/google/uuid"
@@ -79,10 +78,8 @@ func (s *Server) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A thumbnail is decoded content. An image awaiting its scan must not be rendered, or the
-	// preview route becomes the way to look at bytes the download route refuses.
-	if !s.contentAllowed(w, r, node) {
-		return
-	}
+	// preview route becomes the way to look at bytes the download route refuses. The gate and the
+	// open travel together (openGatedContent) further down.
 
 	// Refuse early when the stored type says this is not an image, so a request for a PDF
 	// does not open and read it.
@@ -106,9 +103,7 @@ func (s *Server) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 	// The content lives under the OWNER's root, which is the same as the caller's for their own
 	// files and different for a shared one. Using the actor here would look for somebody else's
 	// bytes in the caller's namespace and fail for exactly the files this change is about.
-	rc, err := s.deps.Content.Open(r.Context(), layout.Node{
-		Owner: node.OwnerID.String(), Path: rel,
-	})
+	rc, err := s.openGatedContent(r.Context(), node.OwnerID, node, rel)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return

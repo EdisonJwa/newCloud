@@ -1082,7 +1082,9 @@ func (s *Server) zipTree(
 		return nil
 	}
 
-	rc, err := s.deps.Content.Open(ctx, layoutNodeFor(actor, n.Rel, false))
+	// Bound to the verdict treeScanAllowed checked (and, on the blob layout, opened by that
+	// exact address) so a concurrent overwrite cannot put different bytes in the archive.
+	rc, err := s.openGatedContent(ctx, n.Node.OwnerID, n.Node, n.Rel)
 	if err != nil {
 		return err
 	}

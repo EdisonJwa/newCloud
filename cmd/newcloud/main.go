@@ -741,15 +741,16 @@ func serve() error {
 			"answer with mode=name and degraded=true")
 	}
 
-	// The content-security gate. Enabled only when a scanner is configured: without one there is
-	// no verdict to wait for, and denying every read would be an outage dressed as a policy.
-	var scanGate *av.Gate
+	// The content-security gate is ALWAYS wired, even when scanning is off. With the policy
+	// disabled it allows content without a verdict ("no scanner, no wait"), but it still refuses
+	// a recorded infection: turning the scanner off stops new verdicts, and it must not become a
+	// way to serve bytes a scanner already identified as malware.
+	scanGate := av.NewGate(meta, av.Policy{
+		Enabled:     cfg.AV.Enabled,
+		OnUnscanned: av.Access(cfg.AV.UnscannedAccess),
+		OnOversize:  av.Access(cfg.AV.OversizeAccess),
+	})
 	if cfg.AV.Enabled {
-		scanGate = av.NewGate(meta, av.Policy{
-			Enabled:     true,
-			OnUnscanned: av.Access(cfg.AV.UnscannedAccess),
-			OnOversize:  av.Access(cfg.AV.OversizeAccess),
-		})
 		log.Info("antivirus read gate enabled",
 			"unscanned_access", cfg.AV.UnscannedAccess, "oversize_access", cfg.AV.OversizeAccess)
 	}

@@ -844,21 +844,15 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
-	// The verdict is about the bytes, not about the caller's file: a pending or infected content
-	// address is refused here regardless of who is asking.
-	if !s.contentAllowed(w, r, node) {
-		return
-	}
-
 	// The content path is derived from the node the caller was authorized for, not from the query
 	// string: the file manager sends back "/docs/a.txt" (the form the listing renders) and a
 	// path-backed store refuses an absolute path outright. Inline preview and media playback are
 	// this same handler, so both are covered.
 	rel = relOfChain(nodes)
 
-	rc, err := s.deps.Content.Open(r.Context(), layout.Node{
-		Owner: actor.ID().String(), Path: rel,
-	})
+	// Gate and open are one step: on the blob layout the bytes are opened by the address whose
+	// verdict was checked, so an overwrite in between cannot swap in unscanned content.
+	rc, err := s.openGatedContent(r.Context(), actor.ID(), node, rel)
 	if err != nil {
 		// "The row is there and you may read it, but its bytes are not where the metadata says" is
 		// storage damage, not a missing file. It used to reach the client as a bare 500 with an
@@ -1726,6 +1720,86 @@ func (s *Server) contentAllowed(w http.ResponseWriter, r *http.Request, node sto
 		return false
 	}
 	return true
+}
+
+// openGatedContent opens a node's bytes for reading and binds the open to the verdict checked.
+//
+// On the blob layout the bytes are opened BY the content address the gate approved, so an
+// overwrite between the check and the open cannot substitute unscanned content: the handle refers
+// to the bytes that were judged. On the tree layout there is no addressable version (ADR-0003);
+// the node's address is re-read after the open and a change closes the handle, which turns the
+// race into a refusal instead of a silent substitution of different bytes.
+func (s *Server) openGatedContent(ctx context.Context, ownerID uuid.UUID, node store.Node, rel string) (io.ReadSeekCloser, error) {
+	var gated [32]byte
+	haveGated := false
+	if node.BlobID != nil {
+		if err := s.deps.Meta.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			raw, err := tx.BlobHash(ctx, *node.BlobID)
+			if err != nil {
+				return err
+			}
+			if len(raw) == len(gated) {
+				copy(gated[:], raw)
+				haveGated = true
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if s.deps.Gate != nil {
+		if haveGated {
+			if err := s.deps.Gate.AllowHash(ctx, gated); err != nil {
+				return nil, err
+			}
+		} else if err := s.deps.Gate.AllowNode(ctx, node); err != nil {
+			return nil, err
+		}
+	}
+	ln := layout.Node{Owner: ownerID.String(), Path: rel}
+	if haveGated {
+		// Both shipped content stores receive the address. The blob layout opens exactly these
+		// bytes (blobstore treats a non-zero Hash as the identity); the tree layout ignores it
+		// because it has no addressable version, which is why the re-check below exists.
+		ln.Hash = gated
+	}
+
+	rc, err := s.deps.Content.Open(ctx, ln)
+	if err != nil {
+		return nil, err
+	}
+	if haveGated && s.deps.Gate != nil && s.deps.Blobs == nil {
+		// Tree layout: the path is the identity, so confirm the node still names the address
+		// whose verdict was checked.
+		var now [32]byte
+		changed := false
+		if err := s.deps.Meta.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			live, lerr := tx.Node(ctx, node.ID)
+			if lerr != nil || live.BlobID == nil {
+				changed = true
+				return nil
+			}
+			raw, herr := tx.BlobHash(ctx, *live.BlobID)
+			if herr != nil || len(raw) != len(now) {
+				changed = true
+				return nil
+			}
+			copy(now[:], raw)
+			changed = now != gated
+			return nil
+		}); err != nil {
+			rc.Close()
+			return nil, err
+		}
+		if changed {
+			rc.Close()
+			return nil, &av.BlockedError{
+				Reason: av.BlockPending, State: store.ScanPending,
+				Detail: "the file changed while it was being opened; retry",
+			}
+		}
+	}
+	return rc, nil
 }
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {

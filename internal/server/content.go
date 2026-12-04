@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
-	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
 	"github.com/EdisonJwa/newCloud/internal/ticket"
 )
@@ -117,14 +116,9 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A ticket is authorization, not a clean verdict. The content origin asks the same gate as
-	// the application origin, or the split would be a way around the scan.
-	if !s.contentAllowed(w, r, node) {
-		return
-	}
-
-	rc, err := s.deps.Content.Open(r.Context(), layout.Node{
-		Owner: ownerID.String(), Path: rel,
-	})
+	// the application origin, or the split would be a way around the scan — and the open is bound
+	// to the address the gate approved for the same reason.
+	rc, err := s.openGatedContent(r.Context(), ownerID, node, rel)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return

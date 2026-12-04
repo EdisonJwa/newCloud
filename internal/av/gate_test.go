@@ -170,3 +170,24 @@ func TestGateFollowsTheContentNotTheNode(t *testing.T) {
 		t.Fatal("a verdict lookup failure was treated as permission")
 	}
 }
+
+// TestGateStillBlocksAKnownInfectionWhenScanningIsDisabled is the P0 4.2 invariant: disabling the
+// scanner stops new verdicts; it does not make an old detection untrue. A configuration change
+// must not be a way to serve bytes a scanner already identified as malware.
+func TestGateStillBlocksAKnownInfectionWhenScanningIsDisabled(t *testing.T) {
+	g, m, hash := testGate(t, Policy{Enabled: false, OnUnscanned: AccessAllow, OnOversize: AccessAllow})
+	if err := m.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		return tx.SetBlobScan(ctx, store.ScanRecord{
+			Hash: hash, Size: 4, State: store.ScanInfected, Signature: "Old.Detection",
+			Complete: true, ScannedBytes: 4, Engine: "test",
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := g.AllowHash(context.Background(), hash)
+	blocked, ok := Blocked(err)
+	if !ok || blocked.Reason != BlockInfected {
+		t.Fatalf("an infected verdict with scanning disabled answered %v, want BlockInfected: "+
+			"turning the scanner off would otherwise un-quarantine known malware", err)
+	}
+}

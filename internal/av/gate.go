@@ -102,8 +102,12 @@ func (g *Gate) Policy() Policy { return g.pol }
 
 // AllowHash checks one content address. A missing verdict is treated as pending: "nobody has
 // looked" and "a look is queued" are the same answer to a reader.
+//
+// A recorded INFECTION is checked even when scanning is disabled. Turning the scanner off stops
+// new verdicts; it does not make a detection untrue, and a configuration change must not become a
+// way to serve known-malware bytes. Everything else about unscanned content follows the policy.
 func (g *Gate) AllowHash(ctx context.Context, hash [32]byte) error {
-	if g == nil || !g.pol.Enabled {
+	if g == nil || g.meta == nil {
 		return nil
 	}
 	rec := store.ScanRecord{Hash: hash, State: store.ScanPending}
@@ -122,6 +126,14 @@ func (g *Gate) AllowHash(ctx context.Context, hash [32]byte) error {
 		return &BlockedError{Reason: BlockPending, State: store.ScanError,
 			Detail: "the scan verdict could not be read: " + err.Error()}
 	}
+	// The detection outranks the posture. This line is why disabling the scanner cannot
+	// un-quarantine content: the verdict is a fact about the bytes.
+	if rec.State == store.ScanInfected {
+		return &BlockedError{Reason: BlockInfected, State: rec.State, Signature: rec.Signature}
+	}
+	if !g.pol.Enabled {
+		return nil
+	}
 	switch rec.State {
 	case store.ScanClean:
 		if rec.Complete {
@@ -129,8 +141,6 @@ func (g *Gate) AllowHash(ctx context.Context, hash [32]byte) error {
 		}
 		return &BlockedError{Reason: BlockPending, State: rec.State,
 			Detail: "the scan did not cover the whole file"}
-	case store.ScanInfected:
-		return &BlockedError{Reason: BlockInfected, State: rec.State, Signature: rec.Signature}
 	case store.ScanSkipped:
 		if rec.Reason == ReasonTooLarge && g.pol.OnOversize == AccessAllow {
 			return nil
@@ -150,7 +160,7 @@ func (g *Gate) AllowHash(ctx context.Context, hash [32]byte) error {
 // AllowNode checks the content a node currently points at. A directory has no content and is
 // always allowed; the caller's own checks decide whether it may be listed.
 func (g *Gate) AllowNode(ctx context.Context, node store.Node) error {
-	if g == nil || !g.pol.Enabled || node.BlobID == nil {
+	if g == nil || node.BlobID == nil {
 		return nil
 	}
 	var hash [32]byte

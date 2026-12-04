@@ -292,16 +292,13 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 
 	// A public link is the path most likely to expose content to someone outside the
 	// organisation, so the scan verdict is checked before a download is charged.
-	if !s.contentAllowed(w, r, node) {
-		return
-	}
+	// The gate runs with the open: the handle must refer to the bytes whose verdict was checked.
 
 	// Open before charging. The previous order spent a download and only then
 	// failed with a 404 when the bytes were missing, so a storage fault silently
-	// consumed a visitor's last allowed download.
-	rc, err := s.deps.Content.Open(r.Context(), layout.Node{
-		Owner: contentOwner.String(), Path: rel,
-	})
+	// consumed a visitor's last allowed download. The open is gated and bound to the
+	// verified address.
+	rc, err := s.openGatedContent(r.Context(), contentOwner, node, rel)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
@@ -896,18 +893,14 @@ func (s *Server) handleShareThumbnail(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same gate as the authenticated thumbnail route: a share must not render what a download
 	// from the same share would refuse.
-	if !s.contentAllowed(w, r, node) {
-		return
-	}
+	// The gate runs with the open: the handle must refer to the bytes whose verdict was checked.
 
 	rel, perr := s.pathOfNode(r.Context(), node.OwnerID, node.ID)
 	if perr != nil {
 		writeError(w, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
-	rc, oerr := s.deps.Content.Open(r.Context(), layout.Node{
-		Owner: node.OwnerID.String(), Path: rel,
-	})
+	rc, oerr := s.openGatedContent(r.Context(), node.OwnerID, node, rel)
 	if oerr != nil {
 		s.writeStoreError(w, oerr)
 		return

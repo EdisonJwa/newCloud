@@ -161,6 +161,13 @@ func (s *Store) putStreaming(ctx context.Context, n layout.Node, r io.Reader, si
 }
 
 func (s *Store) Open(ctx context.Context, n layout.Node) (io.ReadSeekCloser, error) {
+	// An explicit address wins over path resolution. The content-security gate needs this: it
+	// checks the verdict for the node's current address and must then open THAT address, or a
+	// concurrent overwrite between the check and the open would serve bytes nobody judged. The
+	// address is not a hint — it is the identity the caller already verified.
+	if n.Hash != ([32]byte{}) {
+		return s.blobs.Open(ctx, blob.Hash(n.Hash))
+	}
 	h, ok, err := s.resolve.HashFor(ctx, n.Owner, n.Path)
 	if err != nil {
 		return nil, err

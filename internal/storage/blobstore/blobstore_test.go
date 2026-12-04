@@ -454,3 +454,35 @@ func TestManyConcurrentWrites(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenWithAnExplicitAddressServesThatAddress is the content-security race fix at the layout
+// level: the gate verifies a verdict for the node's current address and the open must deliver
+// exactly those bytes. Without this, an overwrite between the check and the open served the new,
+// unscanned revision under the old verdict.
+func TestOpenWithAnExplicitAddressServesThatAddress(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	a := node("alice", "a.txt", false)
+	first := put(t, s, a, "the scanned revision")
+	// The path now names a different revision.
+	put(t, s, a, "the replacement nobody scanned")
+
+	explicit := a
+	explicit.Hash = first.Hash
+	rc, err := s.Open(ctx, explicit)
+	if err != nil {
+		t.Fatalf("open by address: %v", err)
+	}
+	body, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(body) != "the scanned revision" {
+		t.Fatalf("explicit address served %q, want the addressed revision: a verdict would have "+
+			"been applied to different bytes", string(body))
+	}
+
+	// And a path-based open still resolves to the CURRENT revision, so the fast path did not
+	// change.
+	if got := read(t, s, a); got != "the replacement nobody scanned" {
+		t.Fatalf("path open = %q", got)
+	}
+}
