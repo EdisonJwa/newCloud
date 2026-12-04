@@ -51,6 +51,7 @@ who did what.**
 | **Sharing** | Link shares with password, expiry, and download limits; email shares with one-time recipient codes; drop-box links; stable links across rename and move |
 | **Previews** | Images, video, audio, PDF, text, and source code in the browser; a type allowlist plus content sniffing; SVG and HTML are never rendered inline; server-side thumbnails with pixel, concurrency, and decode-time limits |
 | **Audit** | Hash-chained event log, external daily anchors, `audit verify`, CSV/JSON export, INSERT-only database role, fail-closed policy |
+| **Malware scanning** | Optional ClamAV/clamd scanning on every local write path. Verdicts are keyed by SHA-256 and gate reads (`423` pending, `409` quarantined); clean means the whole file was scanned; oversize is skipped, never reported clean; admin status, rescan, and false-positive release |
 | **Storage** | Content-addressed `blob` layout with deduplication or filesystem-mirroring `tree` layout; local disk or S3-compatible object storage; orphan GC, version retention, and periodic integrity scrubbing |
 | **External mounts** | WebDAV, FTP and SFTP remotes mounted as top-level folders and browsed in place — no copy, no sync ([ADR-0014](docs/adr/0014-external-mounts.md)); ordinary ACL grants on the mount point govern who sees them |
 | **Operations** | Single static binary, `/healthz`, `/readyz`, `/metrics`, 20 Prometheus alert rules, a complete runbook, backup scripts, an automated restore drill, and a `newcloud drill` subcommand |

@@ -39,6 +39,17 @@ document was written.
 | [Browser-only failures](reference/browser-only-failures.md) | Two defects that only appeared in a real browser, and the guards added afterward |
 | [Full review and competitive assessment, 2026-10-24](reference/review-2026-10-24.md) | An independent review of the current tree: verified state, defect register, and how the product compares with Nextcloud, ownCloud/OpenCloud, Seafile, SFTPGo and the single-binary field |
 
+## Program records (2026-12-04)
+
+| Document | What it answers |
+| --- | --- |
+| [Competitive analysis](research/competitive-analysis.md) | Implementation-level comparison: antivirus lifecycles, client protocols, spaces, sharing policy, licensing |
+| [Feature parity matrix](research/feature-parity-matrix.md) | Re-verified status at HEAD; supersedes the 2026-10 matrix |
+| [Security review method](security/security-review.md) | Scope and constraints of the Phase 0 audit |
+| [Security findings](security/security-findings.md) | Every confirmed finding, its evidence, fix, and residual risk |
+| [Development backlog](roadmap/backlog.md) | Prioritized, dependency-ordered work with acceptance criteria |
+| [Verification record](verification/test-matrix.md) | Commands, results, and what remains UNVERIFIED |
+
 ## Decision records
 
 ADRs are immutable once accepted. A change of decision is a new ADR that supersedes the old one;
@@ -57,6 +68,7 @@ the old one stays in the repository with its original date.
 | [0015](adr/0015-nextcloud-client-compatibility.md) | Nextcloud client compatibility as a protocol subset, and the login-flow credential handshake | Accepted |
 | [0016](adr/0016-tus-upload-protocol.md) | tus 1.0.0 as the resumable upload protocol; ADR-0008's durability machinery kept | Proposed |
 | [0017](adr/0017-search-engine-posture.md) | Optional content-search engine; the index is a cache and never authorises | Proposed |
+| [0018](adr/0018-content-security-lifecycle.md) | Content-security verdicts keyed by SHA-256, pending-state read gate, monotonic states | Proposed |
 
 ## Conventions
 

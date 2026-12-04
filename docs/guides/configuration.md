@@ -160,6 +160,29 @@ The integrity scrub is opt-in because its cost is real: each pass reads stored b
 hundred blobs per cycle covers a multi-terabyte store over days. Without it, a blob corrupted in
 place is discovered by a user, or by a restore drill months later.
 
+## `antivirus`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Run ClamAV scanning. Enabling it is the decision to run clamd beside the binary. |
+| `host` | `127.0.0.1:3310` | clamd TCP address. |
+| `timeout_seconds` | `0` (client default 30) | Bound on one scan session, both directions. |
+| `max_scan_bytes` | `0` (no client cap) | Files above this are recorded as `skipped`/`too_large`. They are never partially scanned and reported clean. clamd's own `StreamMaxLength` still applies and is classified the same way. |
+| `unscanned_access` | `deny` | What a read does with no clean verdict: `deny` answers `423`, `allow` serves it. |
+| `oversize_access` | `deny` | The same question for content skipped by `max_scan_bytes`. |
+
+The verdict is keyed by SHA-256, so it is about bytes rather than a path or a node. A read is
+allowed only for `clean` content whose scan consumed the whole file; `infected` is always refused.
+Operators can inspect the backlog at `GET /api/admin/av`, queue rescans at
+`POST /api/admin/av/rescan` (`node_id`, or paged with `after`/`limit`), and release a reviewed
+false positive at `POST /api/admin/av/release` with the SHA-256 and a reason. Enabling scanning on
+an existing deployment leaves prior content without a verdict; the default posture denies it until
+it is rescanned.
+
+Because the scan is asynchronous, a file is visible in listings before it is readable. That is the
+trade for not making every upload wait on a daemon: the unavailable window is explicit (`423`) and
+auditable, rather than a silent pass.
+
 ## `search`
 
 Content search is **optional and off by default** (core-scope §7.2, [ADR-0017](../adr/0017-search-engine-posture.md)).

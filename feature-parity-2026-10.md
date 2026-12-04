@@ -1,3 +1,10 @@
+> **Historical document (2026-10-25).** Superseded by
+> [`docs/research/feature-parity-matrix.md`](docs/research/feature-parity-matrix.md), which was
+> re-verified against the source at `d14ada0` on 2026-12-04. Two claims here are known stale:
+> antivirus is now implemented with a hash-keyed read gate, and external mounts are wired
+> (WebDAV/FTP/SFTP). The client analysis also overstates `REPORT`: Nextcloud's desktop client syncs
+> with PROPFIND, so chunked upload v2 — not `sync-collection` — is the real gap.
+
 # Feature-parity comparison: newCloud vs Nextcloud, ownCloud, Seafile
 
 Date of comparison: **2026-10-25**, against working tree at commit `d219e52` plus uncommitted
