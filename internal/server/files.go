@@ -19,6 +19,7 @@ import (
 	"github.com/EdisonJwa/newCloud/internal/authz"
 	"github.com/EdisonJwa/newCloud/internal/av"
 	"github.com/EdisonJwa/newCloud/internal/blob"
+	"github.com/EdisonJwa/newCloud/internal/contentgate"
 	"github.com/EdisonJwa/newCloud/internal/dircommit"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
@@ -1723,83 +1724,17 @@ func (s *Server) contentAllowed(w http.ResponseWriter, r *http.Request, node sto
 }
 
 // openGatedContent opens a node's bytes for reading and binds the open to the verdict checked.
-//
-// On the blob layout the bytes are opened BY the content address the gate approved, so an
-// overwrite between the check and the open cannot substitute unscanned content: the handle refers
-// to the bytes that were judged. On the tree layout there is no addressable version (ADR-0003);
-// the node's address is re-read after the open and a change closes the handle, which turns the
-// race into a refusal instead of a silent substitution of different bytes.
+// The logic lives in internal/contentgate so WebDAV cannot drift from it.
 func (s *Server) openGatedContent(ctx context.Context, ownerID uuid.UUID, node store.Node, rel string) (io.ReadSeekCloser, error) {
-	var gated [32]byte
-	haveGated := false
-	if node.BlobID != nil {
-		if err := s.deps.Meta.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
-			raw, err := tx.BlobHash(ctx, *node.BlobID)
-			if err != nil {
-				return err
-			}
-			if len(raw) == len(gated) {
-				copy(gated[:], raw)
-				haveGated = true
-			}
-			return nil
-		}); err != nil {
-			return nil, err
+	rc, err := contentgate.Open(ctx, s.deps.Meta, s.deps.Content, s.deps.Gate,
+		s.deps.Blobs != nil, ownerID, node, rel)
+	if errors.Is(err, contentgate.ErrChangedDuringOpen) {
+		return nil, &av.BlockedError{
+			Reason: av.BlockPending, State: store.ScanPending,
+			Detail: "the file changed while it was being opened; retry",
 		}
 	}
-	if s.deps.Gate != nil {
-		if haveGated {
-			if err := s.deps.Gate.AllowHash(ctx, gated); err != nil {
-				return nil, err
-			}
-		} else if err := s.deps.Gate.AllowNode(ctx, node); err != nil {
-			return nil, err
-		}
-	}
-	ln := layout.Node{Owner: ownerID.String(), Path: rel}
-	if haveGated {
-		// Both shipped content stores receive the address. The blob layout opens exactly these
-		// bytes (blobstore treats a non-zero Hash as the identity); the tree layout ignores it
-		// because it has no addressable version, which is why the re-check below exists.
-		ln.Hash = gated
-	}
-
-	rc, err := s.deps.Content.Open(ctx, ln)
-	if err != nil {
-		return nil, err
-	}
-	if haveGated && s.deps.Gate != nil && s.deps.Blobs == nil {
-		// Tree layout: the path is the identity, so confirm the node still names the address
-		// whose verdict was checked.
-		var now [32]byte
-		changed := false
-		if err := s.deps.Meta.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
-			live, lerr := tx.Node(ctx, node.ID)
-			if lerr != nil || live.BlobID == nil {
-				changed = true
-				return nil
-			}
-			raw, herr := tx.BlobHash(ctx, *live.BlobID)
-			if herr != nil || len(raw) != len(now) {
-				changed = true
-				return nil
-			}
-			copy(now[:], raw)
-			changed = now != gated
-			return nil
-		}); err != nil {
-			rc.Close()
-			return nil, err
-		}
-		if changed {
-			rc.Close()
-			return nil, &av.BlockedError{
-				Reason: av.BlockPending, State: store.ScanPending,
-				Detail: "the file changed while it was being opened; retry",
-			}
-		}
-	}
-	return rc, nil
+	return rc, err
 }
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {

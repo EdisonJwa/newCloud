@@ -14,10 +14,13 @@ package dav
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/EdisonJwa/newCloud/internal/av"
+	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
 )
 
@@ -123,4 +126,62 @@ func TestWebDAVGetServesContentNormally(t *testing.T) {
 	if get.Body.String() != "MINE" {
 		t.Fatalf("GET body = %q, want MINE", get.Body.String())
 	}
+}
+
+// TestWebDAVGETBindsTheOpenToTheGatedAddress is the anti-drift assertion for the WebDAV byte
+// route: a GET must pass the approved content address into the layout, not just the path. The
+// server's JSON routes share internal/contentgate with this handler, and this test fails if
+// WebDAV ever goes back to gate-then-resolve.
+func TestWebDAVGETBindsTheOpenToTheGatedAddress(t *testing.T) {
+	e := newEnv(t)
+	// A blob-layout env with a deny-by-default gate.
+	e.h.gate = av.NewGate(e.meta, av.Policy{Enabled: true, OnUnscanned: av.AccessDeny})
+	rec := &hashRecordingContent{ContentStore: e.h.content}
+	e.h.content = rec
+
+	if recCode := e.do(t, http.MethodPut, e.davPath("bound.txt"), strings.NewReader("BOUND"), nil).Code; recCode != http.StatusCreated {
+		t.Fatalf("PUT: %d", recCode)
+	}
+	nodes, err := e.meta.Resolve(context.Background(), e.user.ID, "bound.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := nodes[len(nodes)-1]
+	var sum [32]byte
+	if err := e.meta.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		raw, herr := tx.BlobHash(ctx, *node.BlobID)
+		copy(sum[:], raw)
+		return herr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.meta.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		return tx.SetBlobScan(ctx, store.ScanRecord{
+			Hash: sum, Size: node.Size, State: store.ScanClean,
+			Complete: true, ScannedBytes: node.Size, Engine: "test",
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec.gotHash = [32]byte{}
+	got := e.do(t, http.MethodGet, e.davPath("bound.txt"), nil, nil)
+	if got.Code != http.StatusOK || got.Body.String() != "BOUND" {
+		t.Fatalf("GET: %d %q", got.Code, got.Body.String())
+	}
+	if rec.gotHash != sum {
+		t.Fatalf("WebDAV opened with hash %x, want the gated %x: the handler gated one address "+
+			"and opened another", rec.gotHash, sum)
+	}
+}
+
+// hashRecordingContent records the address passed to Open and delegates.
+type hashRecordingContent struct {
+	layout.ContentStore
+	gotHash [32]byte
+}
+
+func (h *hashRecordingContent) Open(ctx context.Context, n layout.Node) (io.ReadSeekCloser, error) {
+	h.gotHash = n.Hash
+	return h.ContentStore.Open(ctx, n)
 }

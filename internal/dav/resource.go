@@ -17,6 +17,8 @@ import (
 
 	"github.com/EdisonJwa/newCloud/internal/authz"
 	"github.com/EdisonJwa/newCloud/internal/av"
+	"github.com/EdisonJwa/newCloud/internal/config"
+	"github.com/EdisonJwa/newCloud/internal/contentgate"
 	"github.com/EdisonJwa/newCloud/internal/dircommit"
 	"github.com/EdisonJwa/newCloud/internal/storage/layout"
 	"github.com/EdisonJwa/newCloud/internal/store"
@@ -50,22 +52,19 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, a authz.Acto
 		http.Error(w, "is a collection", http.StatusMethodNotAllowed)
 		return
 	}
-	// Checked before the content store is opened, and before Range handling: a partial read of
-	// quarantined bytes is still a read.
-	if h.gate != nil {
-		if gerr := h.gate.AllowNode(r.Context(), node); gerr != nil {
-			writeXMLError(w, statusForError(gerr), "")
+	_, rel, _ := h.splitPath(r.URL.Path)
+
+	// Gate and open are one step: the handle must refer to the bytes whose verdict was checked.
+	// The blob layout opens by the approved address; the tree layout re-reads the node after the
+	// open and refuses if it changed. Shared with the JSON/content-origin routes so WebDAV cannot
+	// drift from them.
+	rc, err := contentgate.Open(r.Context(), h.meta, h.content, h.gate,
+		h.cfg.Storage.Layout == config.LayoutBlob, a.ID(), node, rel)
+	if err != nil {
+		if errors.Is(err, contentgate.ErrChangedDuringOpen) {
+			writeXMLError(w, http.StatusLocked, "")
 			return
 		}
-	}
-
-	_, rel, _ := h.splitPath(r.URL.Path)
-	owner := a.ID().String()
-
-	rc, err := h.content.Open(r.Context(), layout.Node{
-		Owner: owner, Path: rel, IsDir: false,
-	})
-	if err != nil {
 		writeXMLError(w, statusForError(err), "")
 		return
 	}

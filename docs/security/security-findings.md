@@ -286,10 +286,16 @@ Both came from the P0 4.2 hypothesis list and were confirmed by reading the sour
    the old verdict. Fix: `openGatedContent` resolves the address once, gates it, and opens that
    address; `blobstore.Open` honours an explicit `Hash` as the identity while a path-only open still
    follows the path. The tree layout has no addressable version, so after opening it re-reads the
-   node's address and closes the handle (answering `423`) if it changed. Applied to API download,
-   content origin, shared content, share download, both thumbnail routes and ZIP. Regressions:
-   `TestOpenWithAnExplicitAddressServesThatAddress` plus the existing content-missing and AV
-   lifecycle suites.
+   node's address and closes the handle (answering `423`) if it changed.
+
+   The first version of this fix covered the server's byte routes but **not WebDAV GET**, which the
+   independent reviewer caught in round 4 — the same defect on the sync surface. The logic now lives
+   in `internal/contentgate`, imported by both the server and the DAV handler, so the two cannot
+   drift. Applied to API download, content origin, shared content, share download, both thumbnail
+   routes, ZIP and WebDAV GET/HEAD/Range. Regressions:
+   `TestOpenWithAnExplicitAddressServesThatAddress`, `TestOpenPassesTheGatedAddressToTheLayout`,
+   `TestWebDAVGETBindsTheOpenToTheGatedAddress` (both verified to fail with the address binding
+   removed), plus the existing content-missing and AV lifecycle suites.
 
 Hypotheses investigated and found already sound: hash-bound scanning (the scanner re-hashes what it
 consumed; `clean` requires count + digest), monotonic verdicts across both backends, stale-job
