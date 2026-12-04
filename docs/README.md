@@ -48,7 +48,9 @@ document was written.
 | [Security review method](security/security-review.md) | Scope and constraints of the Phase 0 audit |
 | [Security findings](security/security-findings.md) | Every confirmed finding, its evidence, fix, and residual risk |
 | [Development backlog](roadmap/backlog.md) | Prioritized, dependency-ordered work with acceptance criteria |
-| [Verification record](verification/test-matrix.md) | Commands, results, and what remains UNVERIFIED |
+| [Verification record](verification/test-matrix.md) | Commands, results, CI evidence, and what remains UNVERIFIED |
+| [Team Spaces architecture](architecture/team-spaces.md) | Research and recommended design for CS-06, with rejected alternatives and migration risk |
+| [PQC research](research/pqc/README.md) | Cryptographic inventory (CBOM), threat model, dependency readiness, migration candidates — research only |
 
 ## Decision records
 
