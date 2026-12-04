@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EdisonJwa/newCloud/internal/config"
 	"github.com/EdisonJwa/newCloud/internal/server"
 	"github.com/EdisonJwa/newCloud/internal/upload"
 )
@@ -263,4 +264,62 @@ func doOn(t *testing.T, srv *httptest.Server, session, method, path string, body
 func sha256Sum(text string) []byte {
 	sum := sha256.Sum256([]byte(text))
 	return sum[:]
+}
+
+// TestTusCreationRefusesOverMaxFileBytes pins the 413 the browser maps to `file_too_large`.
+//
+// The harness sets limits.max_file_bytes to 1 MiB, so a declared length one byte over is refused at
+// creation — before a session exists and before a byte is accepted. The client branches on the
+// message to tell this apart from a refused CHUNK, so the server's wording is part of the contract.
+func TestTusCreationRefusesOverMaxFileBytes(t *testing.T) {
+	h := newHarness(t)
+	limit := h.cfg.Limits.MaxFileBytes
+
+	resp := h.do(http.MethodPost, "/api/files/tus", nil, map[string]string{
+		"Tus-Resumable":   "1.0.0",
+		"Upload-Length":   fmt.Sprint(limit + 1),
+		"Upload-Metadata": tusMetadataPair("filename", "too-big.bin"),
+	})
+	body := readBody(resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a declared length of %d against a %d-byte limit answered %d (%s), want 413",
+			limit+1, limit, resp.StatusCode, body)
+	}
+	if strings.Contains(strings.ToLower(body), "upload_chunk_bytes") {
+		t.Fatalf("the FILE refusal mentions the chunk limit (%q); the client would retry the upload with "+
+			"smaller chunks instead of reporting that the file can never be sent", body)
+	}
+	if h.uploads.Count() != 0 {
+		t.Fatalf("a refused creation left %d sessions behind", h.uploads.Count())
+	}
+}
+
+// TestTusChunkOverTheLimitIsRefusedWith413 pins the other half: a chunk over
+// limits.upload_chunk_bytes is 413 and names the setting, which is what lets the client shrink the
+// chunk instead of failing the upload.
+func TestTusChunkOverTheLimitIsRefusedWith413(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Limits.UploadChunkBytes = 64
+	})
+	location := h.tusCreate(t, "chunked.bin", 200)
+
+	patch := h.do(http.MethodPatch, location, strings.NewReader(strings.Repeat("x", 128)), map[string]string{
+		"Tus-Resumable": "1.0.0",
+		"Upload-Offset": "0",
+		"Content-Type":  "application/offset+octet-stream",
+	})
+	body := readBody(patch)
+	patch.Body.Close()
+	if patch.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a 128-byte chunk against a 64-byte limit answered %d (%s), want 413",
+			patch.StatusCode, body)
+	}
+	if !strings.Contains(body, "upload_chunk_bytes") {
+		t.Fatalf("the refusal does not name limits.upload_chunk_bytes (%q); the client cannot tell it "+
+			"apart from a file-size refusal", body)
+	}
+	if got := patch.Header.Get("Upload-Offset"); got != "" && got != "0" {
+		t.Fatalf("the refused chunk moved the offset to %q", got)
+	}
 }
