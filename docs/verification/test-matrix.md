@@ -125,7 +125,8 @@ Executed against real services, quoted verbatim from the `test` job log:
 --- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths (0.02s)
 ```
 
-Zero `--- SKIP:` lines appear in the log; the evidence step fails on one.
+Zero `--- SKIP:` lines appear in the log; the evidence step fails on one. The final HEAD
+`b26693d` (documentation-only after `e8b5f06`) is green in run 47271946948.
 
 What this proves: migration `0027` applies to a database holding representative 0026-era data and
 the second apply is a no-op; the reset bug (SEC-019) is fixed on PostgreSQL; enqueue atomicity,
