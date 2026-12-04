@@ -32,7 +32,7 @@ Quantum exposure is one of:
 
 | ID | Mechanism | Algorithm(s) | Size | Where | Rotation | Status | Quantum exposure |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| BOM-00 | Toolchain | Go 1.26.0 / 1.26.11 / 1.27.3 | — | go.mod, .github/workflows/, deploy/Dockerfile | n/a | finalized | determines what is available at all |
+| BOM-00 | Toolchain | Go 1.27.0 / 1.27.4 / 1.27.3 | — | go.mod, .github/workflows/, deploy/Dockerfile | n/a | finalized | determines what is available at all |
 | BOM-01 | TLS ingress | TLS 1.3, X25519 (+ML-KEM-768 hybrid), AES-GCM/ChaCha20-Poly1305, RSA-2048/ECDSA P-256 certs | 256-bit symmetric, 32-byte X25519 | **not the binary** — operator Caddy (deploy/Caddyfile) | ACME, automatic | RFC 8446 / RFC 10024 (finalized) | **broken** for KEX and cert signatures; mitigated in KEX when hybrid is negotiated |
 | BOM-02 | SSH/SFTP client | mlkem768x25519-sha256, AES-GCM/ChaCha20-Poly1305, hmac-sha2-*-etm, **no host key check at HEAD** (pinning uncommitted) | 32-byte X25519, 1184-byte ML-KEM-768 pubkey | internal/external/sftp.go:245 | none | RFC 10042 Informational (finalized); hybrid draft -10 | **broken** for host authentication (worse: absent); KEX already hybrid |
 | BOM-03 | OIDC/JWT/JWKS | RS256/ES256/EdDSA as published by the IdP | IdP-determined | internal/auth/oidc.go | automatic via kid refetch | RFC 7515/7518 (finalized); ML-DSA = RFC 9964 | **broken** for token signatures; short token lifetime bounds the loss |
@@ -54,22 +54,23 @@ Four different toolchains touch this project, and they do not have the same cryp
 
 | Context | Version | Source of truth | PQC surface |
 | --- | --- | --- | --- |
-| Minimum supported | **1.26.0** | go.mod line 3 | crypto/mlkem; TLS hybrid KEX on by default; **no** crypto/mldsa |
-| CI (test, vet, windows, web, vulncheck) | **1.26.11** | .github/workflows/ci.yml | as above |
-| Release workflow | resolved from go.mod | release.yml: go-version-file: go.mod | as above — **released binaries get no ML-DSA** |
-| Container image | **1.26** | deploy/Dockerfile: FROM golang:1.26-bookworm | as above |
+| Minimum supported | **1.27.0** | go.mod line 3 | crypto/mlkem and crypto/mldsa; TLS hybrid KEX on by default; SSH ML-DSA compiled in |
+| CI (test, vet, windows, web, vulncheck) | **1.27.4** | .github/workflows/ci.yml | as above |
+| Release workflow | **1.27.4** (pinned) | release.yml: go-version: "1.27.4" | as above — released binaries carry ML-DSA |
+| Container image | **1.27.4** | deploy/Dockerfile: FROM golang:1.27.4-bookworm | as above |
 | Developer workstation (measured) | **1.27.3** | go version, 2026-12-04 | crypto/mldsa, x509 ML-DSA, TLS MLDSA44/65/87, SSH ML-DSA |
 
-The consequence is not cosmetic. crypto/mldsa does not exist before Go 1.27, and
-golang.org/x/crypto/ssh's ML-DSA host-key support is compiled out by a build constraint:
+Until 2026-12-04 the four build contexts disagreed: the floor was 1.26.0 and only a developer
+workstation had `crypto/mldsa`. That skew was closed by raising the floor to 1.27.0 and pinning
+CI, release and the image to 1.27.4. crypto/mldsa does not exist before Go 1.27, and
+golang.org/x/crypto/ssh's ML-DSA host-key support is gated by a build constraint:
 
     //go:build go1.27 && !fips140v1.0
 
 That file (ssh/mldsa.go in golang.org/x/crypto@v0.58.0) defines KeyAlgoMLDSA44/65/87 and
-CertAlgoMLDSA*. It is present in a developer's local build from this workstation and absent from
-every CI, release, and container build. The same source therefore produces binaries with different
-algorithm availability depending on who built them — worth stating plainly, because it undermines
-any claim of the form "the release build supports X".
+CertAlgoMLDSA*. Every supported build context now satisfies the constraint, so the same source
+produces the same algorithm availability regardless of who builds it. The FIPS caveat remains:
+a deployment that sets GOFIPS140=v1.0.0 silently loses ML-DSA.
 
 Availability by Go version, verified against api/go1.24.txt, api/go1.26.txt, api/go1.27.txt and the
 release notes:

@@ -116,12 +116,12 @@ with the audit-signature work.
 5. **Backup confidentiality is restic's, and only restic's.** `pg_dump` output and the WAL archive are
    plaintext; there is no KMS and no envelope encryption. Backups are the longest-lived copy of the
    data and the copy least likely to be re-encrypted later.
-6. **Release artefacts are unsigned, and the toolchain decides the PQC surface.** SHA256SUMS plus a
-   CycloneDX SBOM with no signature and no provenance; one write to the release page compromises every
-   deployment that upgrades. Meanwhile the four toolchains disagree — dev 1.27.3 has `crypto/mldsa`,
-   go.mod's floor is 1.26.0, CI is 1.26.11 and the image is `golang:1.26-bookworm` — so released
-   binaries cannot do ML-DSA at all, and `ssh/mldsa.go`'s `//go:build go1.27` means the same source
-   yields different algorithm availability per builder.
+6. **Release artefacts are unsigned.** SHA256SUMS plus a CycloneDX SBOM with no signature and no
+   provenance; one write to the release page compromises every deployment that upgrades. The toolchain
+   skew that used to compound this — dev 1.27.3 had `crypto/mldsa` while go.mod's floor was 1.26.0, CI
+   was 1.26.11 and the image was `golang:1.26-bookworm` — was closed on 2026-12-04: go.mod now requires
+   1.27.0 and CI, release and the image pin 1.27.4, so every supported build carries ML-DSA. Signing
+   the artefacts is still open.
 7. **The symmetric and hash primitives are not the problem, and replacing them would be a mistake.**
    AES-256-GCM, HMAC-SHA256, SHA-256 and Argon2id all retain adequate margin. Grover is a cost factor,
    not an alarm.
@@ -130,7 +130,7 @@ with the audit-signature work.
 
 | # | Decision | Why it cannot be deferred |
 | --- | --- | --- |
-| D1 | Raise the Go floor to 1.27 across go.mod, CI, release and the container image | Without it, no released binary has `crypto/mldsa`, and neither go-jose v4.1.8 nor SSH ML-DSA is reachable. This gates MC-B entirely and is four files of change. |
+| D1 | Raise the Go floor to 1.27 across go.mod, CI, release and the container image | **Done 2026-12-04**: go.mod is 1.27.0 and CI, release and the image pin 1.27.4, so every supported build has `crypto/mldsa` and SSH ML-DSA. The versioned audit-signature work (MC-B) is now unblocked on the toolchain. |
 | D2 | Adopt one signature scheme and parameter set for audit checkpoints **and** release artefacts | Choosing twice creates two key-custody procedures and two migration stories. The release-signing decision should not be made in isolation from the anchor-signing one. |
 | D3 | Introduce a key identifier and rotation scheme (tickets, mount credentials, anchors) | Every other candidate depends on artefacts being retirable. Without identifiers, a rotation invalidates everything at once, which is why none has ever happened. |
 | D4 | Set minimum supported proxy and PostgreSQL versions for hybrid key establishment | Otherwise "PQC TLS" describes the source code, not any deployment. Also decides whether hybrid database TLS is supported or best-effort. |

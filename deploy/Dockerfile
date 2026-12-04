@@ -7,10 +7,11 @@
 # CGO is disabled so the binary is static: the runtime stage does not need glibc, and
 # cross-compiling from a workstation keeps working.
 #
-# The Go version must match go.mod, which requires 1.26: os.Root's write methods
+# The Go version must match go.mod, which requires 1.27: os.Root's write methods
 # (MkdirAll, Rename, RemoveAll) only exist from 1.25 onward and are what gives the
-# tree layout its syscall-level path containment. Building with an older toolchain
-# fails, and pinning it too low here is a build break that only shows up on deploy.
+# tree layout its syscall-level path containment, and 1.27 is the first release with
+# crypto/mldsa. Building with an older toolchain fails, and pinning it too low here
+# is a build break that only shows up on deploy.
 FROM node:24-bookworm AS web
 WORKDIR /web
 
@@ -24,7 +25,7 @@ COPY web/ ./
 # into it (one level up from /web) and empties it first.
 RUN mkdir -p /internal/webassets/dist && pnpm build
 
-FROM golang:1.26-bookworm AS build
+FROM golang:1.27.4-bookworm AS build
 WORKDIR /src
 
 # Cache the module graph separately from the source so edits do not re-download it.

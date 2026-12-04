@@ -15,11 +15,18 @@ This ADR fixes the implementation baseline for the M0 and M1 milestones and foll
 > the code differ, [Architecture](../reference/architecture.md) and the code are authoritative; the
 > decisions below stand.
 
+> **Amendment (2026-12-04).** The minimum Go version is now **1.27** (`go.mod` declares
+> `go 1.27.0`), and CI, the release workflow and the container image pin **1.27.4**. The move
+> from the 1.26 baseline recorded above is a toolchain-only change: 1.27 is the first release
+> with `crypto/mldsa`, and the golden compatibility tests pin the Go-encoded persisted formats
+> (audit preimages, checkpoints, tokens, upload-session records, exports and job payloads) so the
+> upgrade does not alter stored data. The rest of this ADR is unchanged.
+
 ## 1. Version and dependency baseline
 
 | Item | Choice | Rationale |
 | --- | --- | --- |
-| Go | **1.26+** (`go.mod` declares `go 1.26`) | `os.Root`'s write methods (`MkdirAll`, `Rename`, `RemoveAll`) are what give the tree layout syscall-level containment; they require Go 1.25 or newer. The Docker image and CI pin 1.26 |
+| Go | **1.27+** (`go.mod` declares `go 1.27.0`) | `os.Root`'s write methods (`MkdirAll`, `Rename`, `RemoveAll`) are what give the tree layout syscall-level containment; they require Go 1.25 or newer. 1.27 is also the first release with `crypto/mldsa`. CI and the Docker image pin 1.27.4 |
 | Routing | `chi/v5` | Simple middleware model, no reflection; plain `net/http` also works. **No gin or echo** (heavy dependencies, error-prone middleware order) |
 | DB driver | `jackc/pgx/v5` + `pgxpool` | The only actively maintained PostgreSQL driver |
 | Queries | Hand-written SQL in `internal/store` | No code generator. The in-memory and PostgreSQL implementations pass the same contract suite, which is stronger than generated-type agreement |

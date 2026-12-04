@@ -5,7 +5,7 @@
 One Go binary. One PostgreSQL database. One process.
 
 [![CI](https://github.com/EdisonJwa/newCloud/actions/workflows/ci.yml/badge.svg)](https://github.com/EdisonJwa/newCloud/actions/workflows/ci.yml)
-[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org)
 
 newCloud is a small, opinionated replacement for the file-sharing core of Nextcloud: a
@@ -83,7 +83,7 @@ layout deduplicate and what lets `tree` layout be inspected with `ls` and backed
 
 ## Quick start
 
-Prerequisites: Go 1.26+ and Docker.
+Prerequisites: Go 1.27+ and Docker.
 
 The fastest way to see the product is the self-contained demo. It starts PostgreSQL in Docker, a
 bundled fake identity provider, a TLS proxy, and the real `newcloud` binary — no configuration
