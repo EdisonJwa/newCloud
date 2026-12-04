@@ -135,8 +135,12 @@ type Worker struct {
 	// scanner is the antivirus daemon (M5). Nil means no daemon: av.scan jobs complete with a
 	// warning, the same shape mail.send takes.
 	scanner av.Scanner
-	// avMaxBytes caps how much of one file is streamed to the daemon.
+	// avMaxBytes caps the size of a file that will be scanned. Larger files are recorded as
+	// skipped, never as a partial scan reported clean.
 	avMaxBytes int64
+	// nodeContent reads a node's bytes through the active layout, which is what lets the tree
+	// layout be scanned. Optional: the blob reader covers content-addressed layouts.
+	nodeContent NodeContent
 
 	// runMu guards done, which is closed exactly once, when Run finishes. Run must be
 	// started once per process: a second call must not start a second set of duty

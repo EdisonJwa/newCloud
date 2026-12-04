@@ -66,6 +66,9 @@ type Memory struct {
 	deadProps    map[uuid.UUID]map[[2]string]string
 	shares       map[uuid.UUID]*Share
 	blobIDs      map[[32]byte]uuid.UUID
+	// scans holds content-security verdicts keyed by SHA-256, the durable analogue of
+	// content_scans. Keyed by content rather than node for the reasons in scan.go.
+	scans map[[32]byte]ScanRecord
 	// auditFault makes audit writes fail, so tests can exercise the T-16 fail-closed policy.
 	auditFault            error
 	recipients            map[[2]string]*ShareRecipient
@@ -161,6 +164,7 @@ func NewMemory() *Memory {
 		deadProps:             map[uuid.UUID]map[[2]string]string{},
 		shares:                map[uuid.UUID]*Share{},
 		blobIDs:               map[[32]byte]uuid.UUID{},
+		scans:                 map[[32]byte]ScanRecord{},
 		recipients:            map[[2]string]*ShareRecipient{},
 		downloads:             map[string]*DownloadSession{},
 		acl:                   map[uuid.UUID][]ACLEntry{},
@@ -270,6 +274,7 @@ func (m *Memory) WithTx(ctx context.Context, fn func(ctx context.Context, tx Tx)
 	m.deadProps = work.deadProps
 	m.shares = work.shares
 	m.blobIDs = work.blobIDs
+	m.scans = work.scans
 	m.recipients = work.recipients
 	m.downloads = work.downloads
 	m.acl = work.acl
@@ -382,6 +387,7 @@ func (m *Memory) snapshot() *Memory {
 		deadProps:    make(map[uuid.UUID]map[[2]string]string, len(m.deadProps)),
 		shares:       make(map[uuid.UUID]*Share, len(m.shares)),
 		blobIDs:      make(map[[32]byte]uuid.UUID, len(m.blobIDs)),
+		scans:        make(map[[32]byte]ScanRecord, len(m.scans)),
 		// The audit fault is configuration, not data: it must survive the snapshot or a
 		// transaction would silently succeed while the store reports itself healthy.
 		auditFault:            m.auditFault,
@@ -411,6 +417,9 @@ func (m *Memory) snapshot() *Memory {
 	}
 	for k, v := range m.nodeTags {
 		work.nodeTags[k] = v
+	}
+	for k, v := range m.scans {
+		work.scans[k] = v
 	}
 	// Tags and comments are cloned, not shared: a rename mutates the tag record and a soft delete
 	// mutates the comment, and a transaction that rolls back must not have changed the committed

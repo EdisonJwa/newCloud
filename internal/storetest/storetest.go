@@ -1795,6 +1795,12 @@ func Run(t *testing.T, factory Factory, opts Options) {
 		blobIdentitySuite(t, factory, opts.NewBlob != nil && !opts.MemoryBlobs)
 	})
 
+	// Content-security verdicts (Phase 0 audit remediation). These run on BOTH backends: the
+	// in-memory store models the verdict table even though it does not model blob rows, because
+	// the monotonicity rules are the safety property and a backend that disagrees about them
+	// would let a retry erase a detection.
+	t.Run("ContentScans", func(t *testing.T) { contentScanSuite(t, factory) })
+
 	// Blob deduplication across transactions (INV-07 / T-20).
 	//
 	// BlobIDFor maps a content address to one row id. If that mapping is not stable across
@@ -8825,6 +8831,237 @@ func adminCreatedAccountSuite(t *testing.T, factory func(t *testing.T) (store.St
 		if err == nil {
 			t.Fatal("an invalid role was accepted; the column's CHECK would refuse it in " +
 				"PostgreSQL, and the in-memory store must not be more permissive")
+		}
+	})
+}
+
+// contentScanSuite covers the content-security verdict store.
+//
+// The property that matters is monotonicity. Two scan jobs for the same bytes can finish
+// concurrently, and a retry can arrive after a success; if a late "pending" or "error" write
+// could replace a clean verdict, a file would oscillate between readable and blocked; if a late
+// "clean" could replace an infected verdict, a retry would erase a detection. Both backends must
+// agree, which is why this runs on both rather than only where blob rows exist.
+func contentScanSuite(t *testing.T, factory func(t *testing.T) (store.Store, uuid.UUID)) {
+	t.Helper()
+
+	hash := [32]byte{0x9f}
+	for i := 1; i < len(hash); i++ {
+		hash[i] = byte(i)
+	}
+
+	t.Run("MissingVerdictIsNotFound", func(t *testing.T) {
+		s, _ := factory(t)
+		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			_, err := tx.BlobScan(ctx, hash)
+			if !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("BlobScan on an unscanned address returned %v, want ErrNotFound", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("CleanRequiresComplete", func(t *testing.T) {
+		s, _ := factory(t)
+		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			err := tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: hash, Size: 10, State: store.ScanClean, Complete: false,
+			})
+			if err == nil {
+				t.Fatal("a clean verdict with complete=false was accepted; a prefix scan would " +
+					"be storable as a pass")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("VerdictsAreMonotonic", func(t *testing.T) {
+		s, _ := factory(t)
+		ctx := context.Background()
+
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: hash, Size: 10, State: store.ScanClean, Complete: true,
+				ScannedBytes: 10, Engine: "test",
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// A retry arriving late must not turn a completed scan back into "unknown".
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: hash, Size: 10, State: store.ScanPending,
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			rec, err := tx.BlobScan(ctx, hash)
+			if err != nil {
+				return err
+			}
+			if rec.State != store.ScanClean {
+				t.Fatalf("a pending write replaced a clean verdict with %q", rec.State)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// An infected verdict wins over clean, and then resists a later clean.
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: hash, Size: 10, State: store.ScanInfected, Signature: "Test.EICAR",
+				Complete: true, ScannedBytes: 10, Engine: "test",
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: hash, Size: 10, State: store.ScanClean, Complete: true,
+				ScannedBytes: 10, Engine: "test",
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			rec, err := tx.BlobScan(ctx, hash)
+			if err != nil {
+				return err
+			}
+			if rec.State != store.ScanInfected || rec.Signature != "Test.EICAR" {
+				t.Fatalf("a clean write erased an infected verdict: state=%q sig=%q",
+					rec.State, rec.Signature)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// An administrator release is the one write allowed to replace it, and it names itself
+		// in Engine so the record still says a human decided.
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: hash, Size: 10, State: store.ScanClean, Complete: true,
+				ScannedBytes: 10, Engine: "admin-release", Override: true,
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			rec, err := tx.BlobScan(ctx, hash)
+			if err != nil {
+				return err
+			}
+			if rec.State != store.ScanClean || rec.Engine != "admin-release" {
+				t.Fatalf("the override did not take: state=%q engine=%q", rec.State, rec.Engine)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("ResetReturnsCleanToPendingAndRefusesInfected", func(t *testing.T) {
+		s, _ := factory(t)
+		ctx := context.Background()
+		clean := [32]byte{0x51}
+		bad := [32]byte{0x52}
+		missing := [32]byte{0x53}
+
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			if err := tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: clean, Size: 4, State: store.ScanClean, Complete: true,
+				ScannedBytes: 4, Engine: "test",
+			}); err != nil {
+				return err
+			}
+			return tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: bad, Size: 4, State: store.ScanInfected, Signature: "Test.EICAR",
+				Complete: true, ScannedBytes: 4, Engine: "test",
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// A re-scan must be able to re-run the engine on already-clean content: that is how a
+		// signature-database update reaches files the old engine passed.
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			changed, err := tx.ResetBlobScan(ctx, clean)
+			if err != nil {
+				return err
+			}
+			if !changed {
+				t.Fatal("resetting a clean verdict reported no change; an admin rescan would be a no-op")
+			}
+			rec, gerr := tx.BlobScan(ctx, clean)
+			if gerr != nil {
+				return gerr
+			}
+			if rec.State != store.ScanPending {
+				t.Fatalf("reset left state %q, want pending", rec.State)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Resetting a detection would be a release without a reason or an audit row.
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			_, err := tx.ResetBlobScan(ctx, bad)
+			if !errors.Is(err, store.ErrScanInfected) {
+				t.Fatalf("resetting an infected verdict returned %v, want ErrScanInfected", err)
+			}
+			rec, gerr := tx.BlobScan(ctx, bad)
+			if gerr != nil {
+				return gerr
+			}
+			if rec.State != store.ScanInfected {
+				t.Fatalf("the refused reset still changed the state to %q", rec.State)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// A hash nobody scanned is "nothing to do", not an error.
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			changed, err := tx.ResetBlobScan(ctx, missing)
+			if err != nil || changed {
+				t.Fatalf("reset of an unscanned address = (%v, %v), want (false, nil)", changed, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("CountsReflectState", func(t *testing.T) {
+		s, _ := factory(t)
+		ctx := context.Background()
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.SetBlobScan(ctx, store.ScanRecord{
+				Hash: hash, Size: 3, State: store.ScanSkipped, Reason: "too_large",
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WithTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			counts, err := tx.ScanCounts(ctx)
+			if err != nil {
+				return err
+			}
+			if counts[store.ScanSkipped] < 1 {
+				t.Fatalf("counts do not include the skipped address just written: %v", counts)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

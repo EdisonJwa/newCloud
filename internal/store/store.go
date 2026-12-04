@@ -435,6 +435,11 @@ type Tx interface {
 	// pass returns fewer than `limit`.
 	SampleBlobHashes(ctx context.Context, after [32]byte, limit int) ([][32]byte, error)
 
+	// ScanTx is the content-security verdict store (Phase 0 audit remediation). It is embedded
+	// rather than folded into this block because the key is the SHA-256, not the node id, and that
+	// distinction is worth stating once.
+	ScanTx
+
 	// AuthorizeDownload opens or joins the download session for a shared file,
 	// charging the share at most once per logical download.
 	AuthorizeDownload(ctx context.Context, s DownloadSession, reuseExisting bool) (DownloadSession, bool, error)

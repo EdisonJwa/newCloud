@@ -8,6 +8,7 @@ package av
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -97,13 +98,98 @@ func TestClamdParsesTheSignature(t *testing.T) {
 	}
 }
 
+func TestClamdClassifiesASizeLimitAsTooLarge(t *testing.T) {
+	// The daemon did not see the tail. This is its own outcome now, not "unavailable": retrying
+	// the same bytes cannot succeed, and the worker records it as skipped rather than letting it
+	// back off forever or - the defect this replaces - calling the prefix clean.
+	f := newFakeClamd(t, "INSTREAM size limit exceeded. ERROR\n")
+	c := NewClamd(f.addr(), 2*time.Second)
+
+	_, _, err := c.Scan(context.Background(), strings.NewReader("bytes"))
+	if err == nil || !errors.Is(err, ErrStreamTooLarge) {
+		t.Fatalf("a size-limit refusal became %v, want ErrStreamTooLarge", err)
+	}
+}
+
 func TestClamdRefusesToGuessAnUnknownAnswer(t *testing.T) {
-	f := newFakeClamd(t, "INSTREAM size limit exceeded\n")
+	f := newFakeClamd(t, "stream: something new\n")
 	c := NewClamd(f.addr(), 2*time.Second)
 
 	_, _, err := c.Scan(context.Background(), strings.NewReader("bytes"))
 	if err == nil || !strings.Contains(err.Error(), "scanner unavailable") {
 		t.Fatalf("a daemon refusal became %v; it must be an error, never a clean verdict", err)
+	}
+}
+
+// answeringClamd writes one answer and then closes, without reading anything the client still has
+// in flight. This is the recoverable half of the mid-stream refusal: the answer is on the wire
+// before the hang-up.
+type answeringClamd struct {
+	listen net.Listener
+	answer string
+	got    chan struct{}
+}
+
+func newAnsweringClamd(t *testing.T, answer string) *answeringClamd {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &answeringClamd{listen: l, answer: answer, got: make(chan struct{})}
+	go func() {
+		conn, aerr := l.Accept()
+		if aerr != nil {
+			return
+		}
+		defer conn.Close()
+		if _, rerr := conn.Write([]byte(f.answer)); rerr != nil {
+			return
+		}
+		close(f.got)
+		// Give the client a moment to read before the FIN, so this models "answered, then hung up"
+		// rather than "hung up and the answer was lost to a reset".
+		time.Sleep(50 * time.Millisecond)
+	}()
+	t.Cleanup(func() { l.Close() })
+	return f
+}
+
+func (f *answeringClamd) addr() string { return f.listen.Addr().String() }
+
+// TestSalvageRecoversARefusalAfterAWriteFailure is the regression for a real defect: clamd answers
+// "INSTREAM size limit exceeded." and hangs up as soon as a chunk would cross StreamMaxLength, so
+// the client's next write fails. That failure used to become ErrScannerUnavailable — a retryable
+// verdict for content no retry can ever scan. The answer already on the wire must win.
+func TestSalvageRecoversARefusalAfterAWriteFailure(t *testing.T) {
+	f := newAnsweringClamd(t, "INSTREAM size limit exceeded. ERROR\n")
+	conn, err := net.Dial("tcp", f.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-f.got
+
+	_, _, serr := salvage(conn, errors.New("chunk body: broken pipe"))
+	if !errors.Is(serr, ErrStreamTooLarge) {
+		t.Fatalf("a refusal already on the wire became %v, want ErrStreamTooLarge", serr)
+	}
+}
+
+// TestSalvageWithoutAnAnswerStaysRetryable: only a definite answer may override the transport
+// error. A daemon that says nothing is still an outage.
+func TestSalvageWithoutAnAnswerStaysRetryable(t *testing.T) {
+	f := newAnsweringClamd(t, "")
+	conn, err := net.Dial("tcp", f.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-f.got
+
+	_, _, serr := salvage(conn, errors.New("chunk body: broken pipe"))
+	if !errors.Is(serr, ErrScannerUnavailable) {
+		t.Fatalf("a silent hang-up became %v, want ErrScannerUnavailable", serr)
 	}
 }
 
@@ -120,5 +206,13 @@ func TestParseVerdictToleratesLineEndings(t *testing.T) {
 	v, _, err := parseVerdict("stream: OK\r\n\x00")
 	if err != nil || v != Clean {
 		t.Fatalf("CRLF+NUL answer: %v %v", v, err)
+	}
+}
+
+func TestParseVerdictDoesNotPanicOnAShortFoundLine(t *testing.T) {
+	// The daemon's reply is attacker-influenced input to this process. A line that ends in
+	// " FOUND" but does not carry the "stream: " prefix used to slice past the end of the string.
+	if _, _, err := parseVerdict("x FOUND\r\n"); err == nil {
+		t.Fatal("a malformed FOUND line was accepted")
 	}
 }

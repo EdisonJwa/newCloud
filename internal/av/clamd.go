@@ -37,6 +37,12 @@ const (
 // two is how a broken daemon silently becomes an allow-all.
 var ErrScannerUnavailable = errors.New("av: scanner unavailable")
 
+// ErrStreamTooLarge says the daemon refused the stream because it exceeds its StreamMaxLength.
+// It is a distinct outcome from ErrScannerUnavailable: retrying the same bytes will fail the same
+// way, and calling it "unavailable" would put the job in an endless backoff while the file sits
+// unscanned. The worker records it as skipped, never as clean.
+var ErrStreamTooLarge = errors.New("av: stream exceeds the scanner's size limit")
+
 // Scanner scans one stream. The worker's job handler is written against this interface, so a
 // test speaks the verdicts without a daemon.
 type Scanner interface {
@@ -65,6 +71,11 @@ func NewClamd(addr string, timeout time.Duration) *Clamd {
 // split by the client, so this is a protocol constant rather than a tuning knob.
 const chunkSize = 32 * 1024
 
+// salvageTimeout bounds the read that recovers a daemon's answer after a mid-stream write
+// failure. The daemon has already answered, so the bytes are in the socket buffer; this only
+// stops a broken connection from holding the worker for the full scan timeout.
+const salvageTimeout = 2 * time.Second
+
 // Scan streams r to the daemon in one session and returns the verdict plus the signature
 // when the verdict is Infected.
 func (c *Clamd) Scan(ctx context.Context, r io.Reader) (Verdict, string, error) {
@@ -80,6 +91,34 @@ func (c *Clamd) Scan(ctx context.Context, r io.Reader) (Verdict, string, error) 
 		return "", "", fmt.Errorf("%w: greeting: %v", ErrScannerUnavailable, err)
 	}
 
+	if err := streamChunks(conn, r); err != nil {
+		// Only a WRITE failure means the daemon may have answered and closed. A failure to read the
+		// source means the daemon is still waiting for chunks, so there is no answer to recover and
+		// waiting for one would just add the salvage timeout to every storage error.
+		var wf *writeFailure
+		if errors.As(err, &wf) {
+			return salvage(conn, err)
+		}
+		return "", "", fmt.Errorf("%w: %v", ErrScannerUnavailable, err)
+	}
+	// The zero-length chunk ends the stream; the daemon answers once, on one line.
+	var end [4]byte
+	if _, err := conn.Write(end[:]); err != nil {
+		return salvage(conn, fmt.Errorf("end marker: %v", err))
+	}
+	return readVerdict(conn)
+}
+
+// writeFailure marks a failure to send bytes to the daemon, as opposed to a failure to read the
+// source. The difference decides whether a daemon answer may be pending.
+type writeFailure struct{ err error }
+
+func (w *writeFailure) Error() string { return w.err.Error() }
+func (w *writeFailure) Unwrap() error { return w.err }
+
+// streamChunks sends r as INSTREAM chunks. It reports transport and source failures only; the
+// daemon's answer is the caller's to read.
+func streamChunks(conn net.Conn, r io.Reader) error {
 	buf := make([]byte, chunkSize)
 	header := make([]byte, 4)
 	for {
@@ -87,27 +126,41 @@ func (c *Clamd) Scan(ctx context.Context, r io.Reader) (Verdict, string, error) 
 		if n > 0 {
 			binary.BigEndian.PutUint32(header, uint32(n))
 			if _, err := conn.Write(header); err != nil {
-				return "", "", fmt.Errorf("%w: chunk header: %v", ErrScannerUnavailable, err)
+				return &writeFailure{fmt.Errorf("chunk header: %v", err)}
 			}
 			if _, err := conn.Write(buf[:n]); err != nil {
-				return "", "", fmt.Errorf("%w: chunk body: %v", ErrScannerUnavailable, err)
+				return &writeFailure{fmt.Errorf("chunk body: %v", err)}
 			}
 		}
 		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
 			// ErrUnexpectedEOF is the FINAL short chunk: ReadFull still delivered the n
 			// bytes above, so the partial tail has been sent and the stream is done.
-			break
+			return nil
 		}
 		if rerr != nil {
-			return "", "", fmt.Errorf("%w: read input: %v", ErrScannerUnavailable, rerr)
+			return fmt.Errorf("read input: %v", rerr)
 		}
 	}
-	// The zero-length chunk ends the stream; the daemon answers once, on one line.
-	binary.BigEndian.PutUint32(header, 0)
-	if _, err := conn.Write(header); err != nil {
-		return "", "", fmt.Errorf("%w: end marker: %v", ErrScannerUnavailable, err)
-	}
+}
 
+// salvage recovers the answer a refusing daemon already sent before the write failed.
+//
+// clamd answers "INSTREAM size limit exceeded. ERROR" and closes as soon as a chunk would cross
+// StreamMaxLength, so the next write fails while the refusal is still unread. Reporting that as
+// ErrScannerUnavailable would retry content that can never be scanned; the refusal is a definite
+// outcome, so it wins over the transport error. Anything that is not a definite answer keeps the
+// transport error, which the worker does retry.
+func salvage(conn net.Conn, cause error) (Verdict, string, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(salvageTimeout))
+	v, sig, perr := readVerdict(conn)
+	if perr == nil || errors.Is(perr, ErrStreamTooLarge) {
+		return v, sig, perr
+	}
+	return "", "", fmt.Errorf("%w: %v", ErrScannerUnavailable, cause)
+}
+
+// readVerdict reads the daemon's one-line answer.
+func readVerdict(conn net.Conn) (Verdict, string, error) {
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil && line == "" {
 		return "", "", fmt.Errorf("%w: read verdict: %v", ErrScannerUnavailable, err)
@@ -125,9 +178,19 @@ func parseVerdict(line string) (Verdict, string, error) {
 	case s == "stream: OK":
 		return Clean, "", nil
 	case hasSuffix(s, " FOUND"):
+		// A daemon that says "x FOUND" is not speaking the protocol. Slicing at the fixed
+		// prefix without checking it would panic the worker on a short line — a crash caused by
+		// the scanner's answer, which the scanner controls.
+		if !hasPrefix(s, "stream: ") {
+			return "", "", fmt.Errorf("%w: daemon said %q", ErrScannerUnavailable, s)
+		}
 		sig := s[len("stream: "):]
 		sig = trimSpace(sig[:len(sig)-len(" FOUND")])
 		return Infected, sig, nil
+	case contains(s, "size limit exceeded"):
+		// clamd's answer when StreamMaxLength is reached. It did NOT scan the tail; treating it
+		// as clean was the defect that let an oversized file carry a signature past the scanner.
+		return "", "", fmt.Errorf("%w: daemon said %q", ErrStreamTooLarge, s)
 	default:
 		return "", "", fmt.Errorf("%w: daemon said %q", ErrScannerUnavailable, s)
 	}
@@ -145,4 +208,17 @@ func trimSpace(s string) string {
 
 func hasSuffix(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
+}
+
+func hasPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }
