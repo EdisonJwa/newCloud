@@ -1556,6 +1556,41 @@ func Run(t *testing.T, factory Factory, opts Options) {
 			t.Fatal(err)
 		}
 
+		// First-use capture is a compare-and-set. Two connections can observe an empty pin
+		// concurrently; the second must not replace the first's decision, and an idempotent
+		// retry with the same fingerprint must succeed.
+		tofu := newMount("tofu-target", root.ID, owner)
+		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			return tx.PinMountHostKey(ctx, tofu.ID, pinned)
+		}); err != nil {
+			t.Fatalf("first pin: %v", err)
+		}
+		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			if err := tx.PinMountHostKey(ctx, tofu.ID, pinned); err != nil {
+				return fmt.Errorf("idempotent pin: %w", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		otherPin := "SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+			err := tx.PinMountHostKey(ctx, tofu.ID, otherPin)
+			if !errors.Is(err, store.ErrMountHostKeyConflict) {
+				return fmt.Errorf("second different pin = %v, want ErrMountHostKeyConflict", err)
+			}
+			got, gerr := tx.MountByID(ctx, tofu.ID)
+			if gerr != nil {
+				return gerr
+			}
+			if got.HostKey != pinned {
+				t.Fatalf("a losing first-use capture replaced the pin: %q", got.HostKey)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
 		// DeleteMount refuses a mount point that grew children, then removes both rows.
 		if err := s.WithTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
 			_, err := tx.CreateDir(ctx, store.NewNode{OwnerID: other.ID, ParentID: theirs.NodeID, Name: "stray"})

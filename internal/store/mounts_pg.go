@@ -153,6 +153,29 @@ func (t *pgTx) SetMountHostKey(ctx context.Context, id uuid.UUID, fingerprint st
 	return nil
 }
 
+func (t *pgTx) PinMountHostKey(ctx context.Context, id uuid.UUID, fingerprint string) error {
+	tag, err := t.tx.Exec(ctx,
+		`UPDATE mounts SET host_key = $2 WHERE id = $1 AND host_key = ''`, id, fingerprint)
+	if err != nil {
+		return translate(err)
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	// Either the mount is gone or another connection pinned it first. Distinguishing them
+	// matters: an idempotent retry with the same key must succeed, a different key is an
+	// incident.
+	var current string
+	err = t.tx.QueryRow(ctx, `SELECT host_key FROM mounts WHERE id = $1`, id).Scan(&current)
+	if err != nil {
+		return translate(err)
+	}
+	if current == fingerprint {
+		return nil
+	}
+	return ErrMountHostKeyConflict
+}
+
 func (t *pgTx) SetMountHealth(ctx context.Context, id uuid.UUID, status, detail string, at time.Time) error {
 	_, err := t.tx.Exec(ctx,
 		`UPDATE mounts SET health_status = $2, health_detail = $3, health_at = $4 WHERE id = $1`,

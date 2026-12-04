@@ -125,33 +125,26 @@ jobs:
         run: go test -race -count=1 -p 1 ./...
 
       - name: mandatory integration tests actually ran
-        # REQUIRE_INTEGRATION makes a skip fail, but a test that is never selected still
-        # reports nothing. This asserts the gate has evidence rather than silence: the
-        # PostgreSQL conformance suite (including the SEC-019 reset case) and the live
-        # daemon detection must appear as PASS, not SKIP, in the log above.
+        # REQUIRE_INTEGRATION makes a skipped dependency fail, but `go test` reports a package as
+        # "ok" when a test was never selected, and a grep for `--- SKIP:` misses indented subtest
+        # lines. This reads the structured event stream and requires an explicit PASS for every
+        # mandatory test (and its relevant subtests), refusing any TestPG*/TestLiveClam* skip.
         env:
           TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/newcloud?sslmode=disable
           TEST_CLAMD_ADDR: 127.0.0.1:3310
           TEST_CLAMD_STREAM_MAX_BYTES: "1048576"
           REQUIRE_INTEGRATION: "1"
         run: |
-          go test -race -count=1 -p 1 -run 'TestPGConformance|TestPG(Migration|Scan|Reset|Verdict|Audit|Application|Job)|TestLiveClamd|TestLiveClamAV' -v \
-            ./internal/store ./internal/av ./internal/server 2>&1 | tee /tmp/integration.log
-          echo "--- evidence ---"
-          grep -E '^--- (PASS|FAIL|SKIP): (TestPGConformance|TestLiveClam)' /tmp/integration.log
-          if grep -qE '^--- SKIP:' /tmp/integration.log; then
-            echo "A mandatory integration test skipped; REQUIRE_INTEGRATION is set." >&2
-            exit 1
+          status=0
+          if ! go test -race -count=1 -p 1               -run 'TestPGConformance|TestPG(Migration|Scan|Reset|Verdict|Audit|Application|Job)|TestLiveClamd|TestLiveClamAV'               -json ./internal/store ./internal/av ./internal/server > /tmp/integration.json; then
+            status=1
           fi
-          # The cases that prove the runtime gate is real, not merely present.
-          grep -q -- '--- PASS: TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected' /tmp/integration.log
-          grep -q -- '--- PASS: TestPGMigration0027UpgradesWithExistingData' /tmp/integration.log
-          grep -q -- '--- PASS: TestPGScanEnqueueIsAtomicWithThePublish' /tmp/integration.log
-          grep -q -- '--- PASS: TestPGAuditFailureRollsBackThePublishAndItsScan' /tmp/integration.log
-          grep -q -- '--- PASS: TestPGApplicationRoleCanUseContentScans' /tmp/integration.log
-          grep -q -- '--- PASS: TestLiveClamdDetectsEICAR' /tmp/integration.log
-          grep -q -- '--- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths' /tmp/integration.log
-
+          go run ./tools/ci/evidence -json /tmp/integration.json || status=1
+          if [ "$status" -ne 0 ]; then
+            echo "--- failing test output ---"
+            grep -E '"Action":"(fail|output)"' /tmp/integration.json | tail -80 || true
+            exit "$status"
+          fi
       - name: build
         run: |
           CGO_ENABLED=0 go build -trimpath \

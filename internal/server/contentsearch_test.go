@@ -354,3 +354,40 @@ func (h *harness) foreignFile(t *testing.T, owner uuid.UUID, name, content strin
 
 // contains is a tiny helper so the assertions read as English.
 func contains(haystack, needle string) bool { return strings.Contains(haystack, needle) }
+
+// TestAContentHitRequiresDownloadNotMerelyRead: a body match says these bytes contain the term,
+// which is content access. A grant that can see metadata but not take a copy must not receive it,
+// for the same reason WebDAV GET requires `download` (SEC-009). Without this, the search index is
+// an oracle over bytes the grant deliberately excludes.
+func TestAContentHitRequiresDownloadNotMerelyRead(t *testing.T) {
+	engine := &fakeEngine{}
+	h := indexingHarness(t, engine)
+	node := h.uploadFile(t, "plan-body.txt", "the quarterly plan lives here")
+	engine.docs = []uuid.UUID{node.ID}
+
+	mate := h.meta.AddUser(store.User{Username: "search-mate", Email: "search-mate@example.test", Role: "user"})
+	if _, err := h.meta.EnsureRoot(context.Background(), mate.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Metadata visibility without the download primitive.
+	h.grantOn(t, node.ID, mate.ID, store.PermRead|store.PermListChildren, true)
+	token, err := h.sessions.Mint(context.Background(), mate.ID, mate.Email, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := h.doAs(t, token, http.MethodGet, "/api/files/search?q=quarterly&mode=content", nil, nil)
+	body := readBody(resp)
+	resp.Body.Close()
+	if contains(body, "plan-body.txt") {
+		t.Fatalf("a read-only grant received a body-match hit: %s", body)
+	}
+
+	// The control: with download the hit is returned, so the refusal above was a decision.
+	h.grantOn(t, node.ID, mate.ID, store.PermRead|store.PermListChildren|store.PermDownload, true)
+	resp = h.doAs(t, token, http.MethodGet, "/api/files/search?q=quarterly&mode=content", nil, nil)
+	body = readBody(resp)
+	resp.Body.Close()
+	if !contains(body, "plan-body.txt") {
+		t.Fatalf("a download-capable grant still received no hit, so the test proves nothing: %s", body)
+	}
+}

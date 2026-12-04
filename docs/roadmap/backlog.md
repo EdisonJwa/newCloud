@@ -172,7 +172,8 @@ claimed as done.
 | CS-25 | SSRF review across every outbound request (mounts, OIDC, search, S3, mail, webhooks) | P1 | NOT STARTED |
 | CS-26 | Resource-exhaustion review: per-request memory/CPU/disk amplification, connection and upload caps | P2 | NOT STARTED |
 | CS-27 | Content-integrity model: end-to-end hash verification on read, corruption detection and repair policy | P2 | NOT STARTED |
-| PQC-01 | PQC and cryptographic agility research; CBOM, threat model, migration candidates — see `docs/research/pqc/`. Research only until the Project Owner approves a candidate. | P3 | RESEARCHING |
+| CS-28 | Wire the ADR-0013 publication fence into production: writer intents around physical publish + metadata commit, reader intents around resolve/gate/open (`consistency.OpenLive`), covering tree-layout GET/HEAD/Range, DAV PUT/COPY/MOVE, uploads, share uploads and thumbnails. Until then the tree profile carries SEC-023 and is not production-ready for the scan-verdict binding class. | P0 (tree profile) | NOT STARTED |
+| PQC-01 | PQC and cryptographic agility implementation program (Owner approved D1–D7): D1 Go 1.27, D3 key lifecycle, D2/B dual-signature audit checkpoints, C evidence renewal, D release authenticity, D5 backup encryption. ADRs in progress; see `docs/research/pqc/`. | P1 | DESIGNING |
 
 ## Wave 3/4 — enterprise and production proof
 

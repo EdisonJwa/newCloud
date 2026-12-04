@@ -585,6 +585,13 @@ type Tx interface {
 	// administrator rotating the pin after a legitimate remote key change. Both audit
 	// the decision at their own layer.
 	SetMountHostKey(ctx context.Context, id uuid.UUID, fingerprint string) error
+	// PinMountHostKey records a first-use capture ONLY if the mount is still unpinned. It is
+	// the compare-and-set that trust-on-first-use needs: two first connections can observe an
+	// empty pin concurrently, and an unconditional write would let the second replace the
+	// first's decision — which, under an impostor on one of those connections, is precisely the
+	// pin the feature exists to establish. An existing identical pin is success (idempotent);
+	// a different one returns ErrHostKeyMismatch.
+	PinMountHostKey(ctx context.Context, id uuid.UUID, fingerprint string) error
 }
 
 // NewNode is the input for creating a directory.

@@ -109,6 +109,21 @@ func (t *memTx) SetMountHostKey(ctx context.Context, id uuid.UUID, fingerprint s
 	return nil
 }
 
+func (t *memTx) PinMountHostKey(ctx context.Context, id uuid.UUID, fingerprint string) error {
+	m, ok := t.m.mounts[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if m.HostKey != "" {
+		if m.HostKey == fingerprint {
+			return nil
+		}
+		return ErrMountHostKeyConflict
+	}
+	m.HostKey = fingerprint
+	return nil
+}
+
 func (t *memTx) SetMountHealth(ctx context.Context, id uuid.UUID, status, detail string, at time.Time) error {
 	m, ok := t.m.mounts[id]
 	if !ok {

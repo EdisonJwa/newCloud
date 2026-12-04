@@ -17,6 +17,19 @@ part of this document requires matching its internal architecture.
 | Overwrite staging | A COPY over an existing destination is staged under a reserved sibling name and switched in one metadata transaction. A failed overwrite preserves the original's bytes. The staging name is live/addressable during the operation; ADR-0013 replaces it with private staging. | `internal/swap`, `internal/dav/treelayout_test.go` |
 | Tree version honesty | The tree layout records version rows but retains no old bytes; version content and restore-version answer `409 no_version_content`, and the UI does not offer a restore that cannot work. | `internal/server/versioncontent_test.go` (`TestATreeLayoutRefusesToRestoreAVersionItCannotRestore`), `docs/guides/limitations.md` |
 
+## Re-verification, 2026-12-04
+
+The content-security work added `internal/contentgate`, which binds the scan verdict to the opened
+handle. On the blob layout that is exact (the bytes are opened by the approved address). On the tree
+layout it remains a metadata recheck only.
+
+New evidence: `internal/fence` and `consistency.OpenLive` are implemented and tested but have **no
+production call sites** (`grep -rn 'fence.New\|consistency.OpenLive' internal/ cmd/` returns only the
+package itself). The ADR-0013 read-side publication fence therefore protects nothing at runtime,
+and open item 4 below is still live. `TestTreeLayoutHasNoHandleIdentityProofYet` in
+`internal/contentgate` pins the exact window: physical-first publish, metadata still old, handle
+serves the new bytes. Backlog CS-28 owns wiring the fence; SEC-023 records the security impact.
+
 ## Open P0 / release blockers (as of 2026-10-24)
 
 1. **A failed COPY can still undo a metadata-only success, including a WebDAV LOCK.**

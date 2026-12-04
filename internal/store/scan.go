@@ -78,3 +78,7 @@ type ScanTx interface {
 
 // ErrScanInfected refuses a reset of a detection. It is a state conflict, not a missing row.
 var ErrScanInfected = errors.New("store: an infected verdict cannot be reset; release it instead")
+
+// ErrMountHostKeyConflict reports that a first-use capture lost the compare-and-set: another
+// connection pinned a different key first. It is an authentication failure, not a retry.
+var ErrMountHostKeyConflict = errors.New("store: the mount already has a different pinned host key")

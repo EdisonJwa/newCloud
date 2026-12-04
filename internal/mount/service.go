@@ -361,7 +361,13 @@ func (s *Service) RotateHostKey(ctx context.Context, actor store.User, m store.M
 // because a dial that cannot record its trust decision must not proceed on an unpinned basis.
 func (s *Service) recordHostKey(ctx context.Context, m store.Mount, fingerprint, action string) error {
 	return s.meta.WithTx(context.WithoutCancel(ctx), func(ctx context.Context, tx store.Tx) error {
-		if err := tx.SetMountHostKey(ctx, m.ID, fingerprint); err != nil {
+		if err := tx.PinMountHostKey(ctx, m.ID, fingerprint); err != nil {
+			if errors.Is(err, store.ErrMountHostKeyConflict) {
+				// Another connection pinned a different key first. Refuse this dial: trusting
+				// both would mean one of them was an impostor, and continuing with the pin we
+				// saw would overwrite the other operator's decision.
+				return external.ErrHostKeyMismatch
+			}
 			return err
 		}
 		return tx.Audit(ctx, store.AuditEntry{

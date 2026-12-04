@@ -103,9 +103,17 @@ func (s *Server) handleContentSearch(w http.ResponseWriter, r *http.Request, act
 		}
 		seen[hit.NodeID] = true
 
-		if _, cerr := s.deps.Authz.Authorize(actor, hit.NodeID); cerr != nil {
+		cap, cerr := s.deps.Authz.Authorize(actor, hit.NodeID)
+		if cerr != nil {
 			// A revoked grant, a trashed node or a document from another tenant: dropped here, not
 			// reported. Answering 403 mentions the id, and an id is not a capability.
+			continue
+		}
+		// A body match is content access, not metadata: it says these bytes contain the term. The
+		// `download` primitive is required here for the same reason it is required on every byte
+		// route — otherwise a read-only grant turns the search index into an oracle over content
+		// it may not take a copy of.
+		if !cap.Can(authz.PermDownload) {
 			continue
 		}
 		node, path, nerr := s.nodeAndPath(r.Context(), hit.NodeID)

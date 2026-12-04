@@ -182,7 +182,65 @@ func (c *treeChangingContent) Open(ctx context.Context, n layout.Node) (io.ReadS
 	if c.onOpen != nil {
 		c.onOpen()
 	}
-	return nopCloser{strings.NewReader("whatever the path names now")}, nil
+	body := c.pathBody
+	if body == "" {
+		body = "whatever the path names now"
+	}
+	return nopCloser{strings.NewReader(body)}, nil
 }
 
 var _ layout.ContentStore = (*recordingContent)(nil)
+
+// TestTreeLayoutHasNoHandleIdentityProofYet pins a LIMITATION, not desired behaviour.
+//
+// The tree layout has no addressable version: Open resolves a path, and the post-open metadata
+// recheck can only prove that the NODE's recorded address is unchanged. When a writer has already
+// renamed new bytes into the path but has not yet committed the metadata (physical-first publish),
+// the recheck sees the old address and passes while the handle serves the new bytes. The same gap
+// exists for a same-size out-of-band replacement.
+//
+// The architectural fix is ADR-0013's publication fence (internal/fence + consistency.OpenLive),
+// which is implemented but has NO production call sites — see docs/security/security-findings.md
+// SEC-023 and backlog CS-28. This test will fail when that fence is wired, which is the signal to
+// change it to assert a refusal.
+func TestTreeLayoutHasNoHandleIdentityProofYet(t *testing.T) {
+	oldContent := "the bytes whose verdict was checked"
+	m, node, _ := fixture(t, oldContent)
+	gate := av.NewGate(m, av.Policy{Enabled: true, OnUnscanned: av.AccessDeny})
+
+	// Physical-first publish: the path now returns new bytes, metadata still names the old address.
+	layoutStore := &treeChangingContent{}
+	layoutStore.pathBody = "new bytes nobody scanned"
+
+	rc, err := contentgate.Open(context.Background(), m, layoutStore, gate, false, node.OwnerID, node, "f.txt")
+	if err != nil {
+		t.Fatalf("current behaviour refuses this case (%v); if the fence landed, flip this test "+
+			"to assert refusal", err)
+	}
+	body, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(body) != "new bytes nobody scanned" {
+		t.Fatalf("handle served %q; the limitation this test pins has changed", string(body))
+	}
+}
+
+// TestBlobLayoutKeepsTheVerifiedBytes is the contrast: the addressable layout asks for the gated
+// hash, so a path change cannot substitute bytes.
+func TestBlobLayoutKeepsTheVerifiedBytes(t *testing.T) {
+	oldContent := "the bytes whose verdict was checked"
+	m, node, sum := fixture(t, oldContent)
+	gate := av.NewGate(m, av.Policy{Enabled: true, OnUnscanned: av.AccessDeny})
+	layoutStore := &recordingContent{
+		byHash:   map[[32]byte]string{sum: oldContent},
+		pathBody: "new bytes nobody scanned",
+	}
+	rc, err := contentgate.Open(context.Background(), m, layoutStore, gate, true, node.OwnerID, node, "f.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(body) != oldContent {
+		t.Fatalf("blob layout served %q, want the verified bytes", string(body))
+	}
+}
