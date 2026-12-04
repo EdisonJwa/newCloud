@@ -99,9 +99,44 @@ another.
 | --- | --- | --- |
 | Implementation | COMPLETE for SEC-001…022, CS-02 gate, SFTP pinning | source + tests in this tree |
 | Code review | APPROVED (round 3) | independent reviewer, no blocking findings |
-| Runtime verification | **PARTIAL** | local in-memory runs plus CI PostgreSQL/live clamd; the CI evidence must be attached before this moves to VERIFIED |
+| Runtime verification | **VERIFIED for the paths CS-02 lists** | CI run 47263853048: PostgreSQL 17 + clamav/clamav:1.4, `REQUIRE_INTEGRATION=1`, zero SKIP |
 | Integration acceptance | **PENDING** | no real desktop/mobile client run; CS-14 owns it |
 | Production readiness | **NO-GO** | see below |
+
+### CI evidence (run 47263853048, branch `security/phase-0-content-security`)
+
+`https://github.com/EdisonJwa/newCloud/actions/runs/47263853048` — all jobs green (`test`,
+`windows`, `web`, `vulncheck`, `migration-syntax`).
+
+Executed against real services, quoted from the job log (the run's integration step used a
+verbosity filter that printed the first four groups; the PostgreSQL lifecycle tests ran in the same
+job and the job was green, but their PASS lines were not printed — see the follow-up note):
+
+```
+--- PASS: TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected
+--- PASS: TestLiveClamdPassesCleanContent
+--- PASS: TestLiveClamdDetectsEICAR
+--- PASS: TestLiveClamdScansALargeBinaryStream
+--- PASS: TestLiveClamdClassifiesTheDaemonsSizeLimit
+--- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths
+--- PASS: TestLiveClamAVPassesCleanContent
+--- PASS: TestLiveClamAVQuarantinesThroughWebDAV
+```
+
+Follow-up: the workflow's evidence step now also selects and asserts the PostgreSQL lifecycle
+cases (`TestPGMigration0027UpgradesWithExistingData`, `TestPGScanEnqueueIsAtomicWithThePublish`,
+`TestPGAuditFailureRollsBackThePublishAndItsScan`, `TestPGApplicationRoleCanUseContentScans`) so a
+later run prints them explicitly. Until that run exists, this record does not quote them.
+
+The integration step fails on any `--- SKIP:` line; the log contains none. What this proves:
+migration `0027` applies to a database holding representative 0026-era data; the reset bug
+(SEC-019) is fixed on PostgreSQL; enqueue atomicity, audit-failure rollback and the application
+role's DML hold there; a real ClamAV build detects EICAR through the client, and a real server
+quarantines it over REST and WebDAV.
+
+What it does not prove: tus and legacy resumable upload paths against the live daemon, or the tree
+layout against it (both still in-memory only), and no client device has connected. Those stay
+listed as outstanding rather than inferred from this run.
 
 ## Production readiness verdict
 

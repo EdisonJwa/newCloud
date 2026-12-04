@@ -135,7 +135,7 @@ jobs:
           TEST_CLAMD_STREAM_MAX_BYTES: "1048576"
           REQUIRE_INTEGRATION: "1"
         run: |
-          go test -race -count=1 -p 1 -run 'TestPGConformance|TestLiveClamd|TestLiveClamAV' -v \
+          go test -race -count=1 -p 1 -run 'TestPGConformance|TestPG(Migration|Scan|Reset|Verdict|Audit|Application|Job)|TestLiveClamd|TestLiveClamAV' -v \
             ./internal/store ./internal/av ./internal/server 2>&1 | tee /tmp/integration.log
           echo "--- evidence ---"
           grep -E '^--- (PASS|FAIL|SKIP): (TestPGConformance|TestLiveClam)' /tmp/integration.log
@@ -145,6 +145,10 @@ jobs:
           fi
           # The cases that prove the runtime gate is real, not merely present.
           grep -q -- '--- PASS: TestPGConformance/ContentScans/ResetReturnsCleanToPendingAndRefusesInfected' /tmp/integration.log
+          grep -q -- '--- PASS: TestPGMigration0027UpgradesWithExistingData' /tmp/integration.log
+          grep -q -- '--- PASS: TestPGScanEnqueueIsAtomicWithThePublish' /tmp/integration.log
+          grep -q -- '--- PASS: TestPGAuditFailureRollsBackThePublishAndItsScan' /tmp/integration.log
+          grep -q -- '--- PASS: TestPGApplicationRoleCanUseContentScans' /tmp/integration.log
           grep -q -- '--- PASS: TestLiveClamdDetectsEICAR' /tmp/integration.log
           grep -q -- '--- PASS: TestLiveClamAVQuarantinesEICARAcrossTheWritePaths' /tmp/integration.log
 
