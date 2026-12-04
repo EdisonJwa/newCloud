@@ -49,6 +49,7 @@ document was written.
 | [Security findings](security/security-findings.md) | Every confirmed finding, its evidence, fix, and residual risk |
 | [Development backlog](roadmap/backlog.md) | Prioritized, dependency-ordered work with acceptance criteria |
 | [Verification record](verification/test-matrix.md) | Commands, results, CI evidence, and what remains UNVERIFIED |
+| [Real-client acceptance](verification/real-clients.md) | Per-client profiles, procedures and what remains UNVERIFIED (CS-14) |
 | [Team Spaces architecture](architecture/team-spaces.md) | Research and recommended design for CS-06, with rejected alternatives and migration risk |
 | [PQC research](research/pqc/README.md) | Cryptographic inventory (CBOM), threat model, dependency readiness, migration candidates — research only |
 
@@ -80,6 +81,7 @@ the old one stays in the repository with its original date.
 | [0026](adr/0026-dual-signature-audit-checkpoints.md) | Ed25519 + ML-DSA-87 dual-signed audit checkpoints, fail-closed transition | Proposed |
 | [0027](adr/0027-evidence-renewal.md) | Additive, independently timestamped evidence renewal | Proposed |
 | [0028](adr/0028-release-authenticity.md) | Dual-signed release manifests and provenance | Proposed |
+| [0029](adr/0029-encrypted-backup-and-restore.md) | Encrypted backup and restore with established formats, verified by a drill | Proposed |
 
 ## Conventions
 
