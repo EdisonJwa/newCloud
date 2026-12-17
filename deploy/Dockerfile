@@ -25,7 +25,7 @@ COPY web/ ./
 # into it (one level up from /web) and empties it first.
 RUN mkdir -p /internal/webassets/dist && pnpm build
 
-FROM golang:1.27.4-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 
 # Cache the module graph separately from the source so edits do not re-download it.
