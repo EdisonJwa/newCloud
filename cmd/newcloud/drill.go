@@ -82,6 +82,12 @@ var drillTables = []string{
 	// block everything — or, worse under `unscanned_access: allow`, serve it. Found by
 	// TestDrillCoversEveryTable on the first CI run after the table landed.
 	"content_scans",
+	// ADR-0019: the Team Spaces namespace registry and its prototype topology. Nothing on a request
+	// path reads them yet, and that is exactly why they belong here: a restore that dropped a
+	// registry row would lose the namespace identity a future cutover depends on, and the drill is
+	// what makes "the backup carries it" a checked fact rather than an assumption about a table
+	// nobody was testing. Found by TestDrillCoversEveryTable, as every previous addition was.
+	"namespaces", "namespace_dirs",
 }
 
 // drillAuditTables are the partitioned audit tables, counted via their parent.

@@ -1308,6 +1308,14 @@ func Run(t *testing.T, factory Factory, opts Options) {
 		groupSuite(t, factory)
 	})
 
+	// The Team Spaces registry (ADR-0019). Prototype surface: nothing on a request path calls it,
+	// and it runs here so both backends are held to the same structural rules — one live root per
+	// namespace, no parentage across namespaces, and an account reference only on a personal
+	// namespace.
+	t.Run("Namespaces", func(t *testing.T) {
+		namespaceSuite(t, factory)
+	})
+
 	t.Run("Credentials", func(t *testing.T) {
 		credentialSuite(t, factory)
 	})

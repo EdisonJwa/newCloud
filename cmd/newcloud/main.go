@@ -103,8 +103,10 @@ func run(args []string) error {
 		return exportCommand(args[1:])
 	case "drill":
 		return drillCommand(args[1:])
+	case "spaces":
+		return spacesCommand(args[1:])
 	case "-h", "--help", "help":
-		fmt.Printf("newcloud %s\n\nusage: newcloud [serve|migrate|healthcheck|audit verify|audit prune|breakglass hash|export|drill]\n", version)
+		fmt.Printf("newcloud %s\n\nusage: newcloud [serve|migrate|healthcheck|audit verify|audit prune|breakglass hash|export|drill|spaces manifest]\n", version)
 		return nil
 	case "--version", "-version", "version":
 		// A build nobody can identify is a build nobody can roll back with confidence.
@@ -115,7 +117,7 @@ func run(args []string) error {
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q (want serve, migrate, healthcheck, audit verify, audit prune, "+
-			"breakglass hash, export or drill; run `newcloud help`)", cmd)
+			"breakglass hash, export, drill or spaces manifest; run `newcloud help`)", cmd)
 	}
 }
 

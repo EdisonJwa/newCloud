@@ -1,11 +1,33 @@
 # Team Spaces: architecture research (CS-06)
 
-- **Status:** RESEARCH — for an ADR and Project Owner approval. No schema or code change is
-  proposed here as committed work.
+- **Status:** RESEARCH — the recommendations are recorded as ADR-0019, which is Proposed. The
+  additive prototype described under "Implementation status" is implemented; no content is adopted
+  and no request path reads it.
 - **Date:** 2026-12-04
 - **Depends on:** ADR-0004 (metadata store), ADR-0013 (operation consistency), ADR-0014 (mounts),
-  ADR-0018 (content security)
+  ADR-0018 (content security), ADR-0019 (the decisions this research led to)
 - **Backlog:** CS-06
+
+## Implementation status
+
+The direction recommended here is recorded as **[ADR-0019](../adr/0019-team-spaces.md)**, which is
+where the decisions live. This document stays the research: it is not rewritten to match the ADR, and
+the ADR does not restate this analysis.
+
+What is committed (additive only: no existing table is altered and no legacy table references it):
+
+| Piece | Where | State |
+| --- | --- | --- |
+| Typed namespace registry and prototype directory topology | `migrations/0029_team_spaces_namespaces.sql` | Applied by `migrate`; empty in every deployment |
+| Registry contract and both backends | `internal/store/namespaces.go`, `namespaces_memory.go`, `namespaces_pg.go` | In-memory verified; PostgreSQL execution UNVERIFIED in this worktree |
+| Shared conformance cases | `internal/storetest/namespaces.go` | Same cases on both backends |
+| Adoption manifest, read-only | `newcloud spaces manifest`; `internal/store/spacesmanifest*.go` | Works on fixture data; the PostgreSQL snapshot is UNVERIFIED in this worktree |
+
+Deliberately **not** done: no namespace column on `nodes`, no foreign key from `nodes`,
+`acl_entries`, `shares` or `lock_tokens`, no membership table, no HTTP route, and no automatic
+conversion of marked spaces. `NamespacesForAccount` answers for personal namespaces only, because
+team visibility is a membership rule and no membership model exists yet. The migration sequence
+below remains the plan; its step 1 is now an executable command rather than a procedure.
 
 This document exists because the current "space" is a folder in somebody's tree. That is a real
 feature (group grants, `owner_group_id`, discovery by membership), but it is **creator-bound**: if

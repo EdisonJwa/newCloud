@@ -106,6 +106,13 @@ var (
 	// ErrUnavailable: the store cannot be reached. It is distinct from a query
 	// returning nothing, and health checks are the main consumer.
 	ErrUnavailable = errors.New("store: unavailable")
+	// ErrInvalidState reports a lifecycle state a value cannot take (ADR-0019 namespaces).
+	//
+	// Distinct from ErrConflict on purpose: a conflict means "somebody else changed this", and
+	// retrying can succeed; this means the caller asked for a state that does not exist, and
+	// retrying cannot. Collapsing the two would make a typo in a lifecycle transition look like a
+	// lost race.
+	ErrInvalidState = errors.New("store: invalid state")
 )
 
 // Precondition is the caller's expectation about the target's current state.
@@ -515,6 +522,13 @@ type Tx interface {
 	// NotificationTx is the in-app inbox (competitiveness-analysis M4). Not hash-chained — the
 	// audit chain records accountability, and telemetry in it would dilute exactly that.
 	NotificationTx
+	// NamespaceTx is the Team Spaces registry and its prototype topology (ADR-0019).
+	//
+	// Embedded rather than folded in because it is a PROTOTYPE: nothing on a request path calls
+	// it, no legacy table references it, and the migration is additive. Keeping it in its own
+	// interface is what lets the whole surface be read — and removed — as one unit if the Project
+	// Owner does not approve the direction.
+	NamespaceTx
 	ExpireVersions(ctx context.Context, retention time.Duration) (int, error)
 
 	// Enqueue adds an asynchronous job in the same transaction.

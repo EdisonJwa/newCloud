@@ -122,6 +122,13 @@ type Memory struct {
 	journal   *consistency.MemoryJournal
 	revisions map[uuid.UUID]consistency.Revision
 	stagedBy  map[uuid.UUID]*uuid.UUID
+	// Team Spaces (ADR-0019): the registry and its prototype directory topology.
+	//
+	// namespaceDirs is keyed by (namespace, id) rather than by id alone, because that pair IS the
+	// identity in the schema's primary key. Keying on id would let this backend accept two rows
+	// that PostgreSQL refuses, which is the divergence the shared suite exists to catch.
+	namespaces    map[uuid.UUID]*Namespace
+	namespaceDirs map[[2]uuid.UUID]*NamespaceDir
 }
 
 var _ Store = (*Memory)(nil)
@@ -182,6 +189,8 @@ func NewMemory() *Memory {
 		journal:               consistency.NewMemoryJournal(),
 		revisions:             make(map[uuid.UUID]consistency.Revision),
 		stagedBy:              make(map[uuid.UUID]*uuid.UUID),
+		namespaces:            map[uuid.UUID]*Namespace{},
+		namespaceDirs:         map[[2]uuid.UUID]*NamespaceDir{},
 	}
 	// Route every timestamp through the offset-aware clock, so a test can advance time
 	// and have job scheduling, lease expiry and retention all move together.
@@ -305,6 +314,12 @@ func (m *Memory) WithTx(ctx context.Context, fn func(ctx context.Context, tx Tx)
 	m.settings = work.settings
 	m.nextVersion = work.nextVersion
 	m.journal = work.journal
+	// The namespace registry and its topology travel too, for the same reason every map above
+	// does: a field cloned in snapshot() and not published here is written into a workspace that
+	// is thrown away, so the create reports success and then cannot be read back — the exact
+	// defect the two "clone but never copy" bugs in this file produced.
+	m.namespaces = work.namespaces
+	m.namespaceDirs = work.namespaceDirs
 	return nil
 }
 
@@ -411,6 +426,8 @@ func (m *Memory) snapshot() *Memory {
 		nodeTags:              make(map[[2]uuid.UUID]memNodeTag, len(m.nodeTags)),
 		nextCommentSeq:        m.nextCommentSeq,
 		now:                   m.now,
+		namespaces:            make(map[uuid.UUID]*Namespace, len(m.namespaces)),
+		namespaceDirs:         make(map[[2]uuid.UUID]*NamespaceDir, len(m.namespaceDirs)),
 	}
 	for k, v := range m.favorites {
 		work.favorites[k] = v
@@ -531,6 +548,30 @@ func (m *Memory) snapshot() *Memory {
 	}
 	for k, v := range m.acl {
 		work.acl[k] = append([]ACLEntry(nil), v...)
+	}
+	// The namespaces are cloned rather than shared. SetNamespaceState mutates the stored row and
+	// TrashNamespaceDir mutates its timestamp, so a transaction that rolls back must not have
+	// changed what the committed row says — the same reason login flows and notifications are
+	// cloned above.
+	for k, v := range m.namespaces {
+		cp := *v
+		if v.PersonalAccountID != nil {
+			acct := *v.PersonalAccountID
+			cp.PersonalAccountID = &acct
+		}
+		work.namespaces[k] = &cp
+	}
+	for k, v := range m.namespaceDirs {
+		cp := *v
+		if v.ParentID != nil {
+			parent := *v.ParentID
+			cp.ParentID = &parent
+		}
+		if v.TrashedAt != nil {
+			at := *v.TrashedAt
+			cp.TrashedAt = &at
+		}
+		work.namespaceDirs[k] = &cp
 	}
 	return work
 }

@@ -73,6 +73,7 @@ the old one stays in the repository with its original date.
 | [0016](adr/0016-tus-upload-protocol.md) | tus 1.0.0 as the resumable upload protocol; ADR-0008's durability machinery kept | Proposed |
 | [0017](adr/0017-search-engine-posture.md) | Optional content-search engine; the index is a cache and never authorises | Proposed |
 | [0018](adr/0018-content-security-lifecycle.md) | Content-security verdicts keyed by SHA-256, pending-state read gate, monotonic states | Proposed |
+| [0019](adr/0019-team-spaces.md) | Team Spaces as typed namespaces: registry, governance, quota, audit attribution, non-destructive adoption | Proposed |
 | [0020](adr/0020-quarantine-by-content-hash.md) | Quarantine by content hash, optional forensic copies, release distinct from clean | Proposed |
 | [0021](adr/0021-scan-generations-and-signature-epochs.md) | Scan generations, engine identity, signature epochs; stale jobs cannot overwrite newer decisions | Proposed |
 | [0022](adr/0022-search-extraction-gate.md) | Extraction gate for search and previews, derivative invalidation | Proposed |
