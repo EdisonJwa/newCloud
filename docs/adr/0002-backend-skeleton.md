@@ -22,6 +22,12 @@ This ADR fixes the implementation baseline for the M0 and M1 milestones and foll
 > (audit preimages, checkpoints, tokens, upload-session records, exports and job payloads) so the
 > upgrade does not alter stored data. The rest of this ADR is unchanged.
 
+> **Amendment (2026-12-17).** CI, the release workflow and the container image now pin **1.27.5**.
+> The 1.27.0 floor is unchanged. 1.27.5 fixes six standard-library issues that govulncheck
+> reports as reachable from this code at 1.27.4 (GO-2026-7037, 7038, 7039, 7049, 7051 and 7052).
+> `ci.yml` already requires the pin to stay at the latest 1.27 patch, and the three pins move
+> together as before.
+
 ## 1. Version and dependency baseline
 
 | Item | Choice | Rationale |
