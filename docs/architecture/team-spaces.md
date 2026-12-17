@@ -19,9 +19,19 @@ What is committed (additive only: no existing table is altered and no legacy tab
 | Piece | Where | State |
 | --- | --- | --- |
 | Typed namespace registry and prototype directory topology | `migrations/0029_team_spaces_namespaces.sql` | Applied by `migrate`; empty in every deployment |
-| Registry contract and both backends | `internal/store/namespaces.go`, `namespaces_memory.go`, `namespaces_pg.go` | In-memory verified; PostgreSQL execution UNVERIFIED in this worktree |
+| Registry contract and both backends | `internal/store/namespaces.go`, `namespaces_memory.go`, `namespaces_pg.go` | Verified on both backends in CI: `TestPGConformance/Namespaces` is required by the evidence gate (run `50034197492`) |
 | Shared conformance cases | `internal/storetest/namespaces.go` | Same cases on both backends |
-| Adoption manifest, read-only | `newcloud spaces manifest`; `internal/store/spacesmanifest*.go` | Works on fixture data; the PostgreSQL snapshot is UNVERIFIED in this worktree |
+| Adoption manifest, read-only | `newcloud spaces manifest`; `internal/store/spacesmanifest*.go` | Verified on fixture data and against PostgreSQL 17 in CI's full-suite step (run `50034197492`); see below |
+
+PostgreSQL evidence for these pieces, from the base run `50034197492`: the full-suite step runs
+`go test -race -count=1 -p 1 ./...` with `TEST_DATABASE_URL` and `REQUIRE_INTEGRATION=1` against a
+`postgres:17` service container, and `testPool` fails rather than skips there when the database is
+missing, so the three PostgreSQL-only tests in `internal/store/namespace_pg_test.go` (migration
+`0029` over existing data, the schema's structural rules under raw SQL, and the manifest's read-only
+snapshot) execute and pass. `TestPGConformance/Namespaces` is additionally required by name in the
+structured evidence gate ("16 required tests passed, no mandatory skips"). What that is not: none of
+the three is in the gate's required list, so a renamed or deleted test would not fail it; and two of
+them are outside its `-run` filter, so a skip inside them would not either.
 
 Deliberately **not** done: no namespace column on `nodes`, no foreign key from `nodes`,
 `acl_entries`, `shares` or `lock_tokens`, no membership table, no HTTP route, and no automatic

@@ -150,6 +150,22 @@ fixture was altered. The upgrade branch's full suite and 25 golden tests pass un
 this does not prove: an independent regeneration under 1.26.11 on this machine (the fixtures were
 produced on the isolated branch; the record relies on that branch's log), and a container build.
 
+The Go 1.27.5 pin (commit `8459454`, run `50034197492`, 2026-12-17) is green on all five jobs, and
+the `test`, `windows`, `vulncheck` and `migration-syntax` jobs all report `go1.27.5`. It moved from
+1.27.4 because `vulncheck` had begun to exit 3 on the previous tip (run `50029122034`): six
+standard-library advisories reachable from this code at 1.27.4 — GO-2026-7037, 7038, 7039, 7049,
+7051 and 7052 — all fixed in 1.27.5. The same tree had passed `vulncheck` on 2026-12-04 (run
+`47315164836`). Its structured evidence step reports:
+
+```
+evidence OK: 16 required tests passed, no mandatory skips, 0 optional skips
+```
+
+and `vulncheck` reports "No vulnerabilities found". The 16th required test is
+`TestPGConformance/Namespaces`, added with the Team Spaces merge (commit `e868b5e`). No golden
+fixture changed with either commit, and the full suite that contains them is green under 1.27.5 in
+that run. What this does not prove: a container build on `golang:1.27.5-bookworm`.
+
 What this proves: migration `0027` applies to a database holding representative 0026-era data and
 the second apply is a no-op; the reset bug (SEC-019) is fixed on PostgreSQL; enqueue atomicity,
 audit-failure rollback and the application role's DML on `content_scans` hold there; a real ClamAV
